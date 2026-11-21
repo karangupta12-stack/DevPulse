@@ -1,0 +1,9 @@
+﻿venv/
+.env
+node_modules/
+__pycache__/
+*.pyc
+frontend/dist/
+search_backup/
+
+dump.rdb
