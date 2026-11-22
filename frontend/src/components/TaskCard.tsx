@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Calendar,
+  CheckCircle2,
   MoreVertical,
   Pencil,
   Trash2,
@@ -8,6 +9,7 @@ import {
   Clock,
 } from 'lucide-react';
 import type { Task, TaskPriority } from '../types/task';
+import { formatCompletedDate } from '../utils/taskDisplay';
 
 interface TaskCardProps {
   task: Task;
@@ -79,6 +81,10 @@ export const TaskCard: React.FC<TaskCardProps> = ({
         day: 'numeric',
       })
     : null;
+  const formattedCompletedDate =
+    task.status === 'DONE'
+      ? formatCompletedDate(task.completed_at)
+      : null;
 
   return (
     <div
@@ -92,11 +98,16 @@ export const TaskCard: React.FC<TaskCardProps> = ({
       }`}
     >
       <div className="flex items-start justify-between gap-2 mb-1.5">
-        <span
-          className={`px-2 py-0.5 text-[10px] font-medium rounded-md border ${priorityInfo.badgeClass}`}
-        >
-          {priorityInfo.label}
-        </span>
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] font-mono text-slate-500">
+            #{task.number}
+          </span>
+          <span
+            className={`px-2 py-0.5 text-[10px] font-medium rounded-md border ${priorityInfo.badgeClass}`}
+          >
+            {priorityInfo.label}
+          </span>
+        </div>
 
         {canManage && <div className="relative">
           <button
@@ -156,6 +167,13 @@ export const TaskCard: React.FC<TaskCardProps> = ({
         <p className="text-[11px] text-slate-400 line-clamp-2 leading-relaxed mb-3">
           {task.description}
         </p>
+      )}
+
+      {formattedCompletedDate && (
+        <div className="mb-2 flex items-center gap-1 text-[10px] text-emerald-400/80">
+          <CheckCircle2 className="w-3 h-3" />
+          <span>Completed {formattedCompletedDate}</span>
+        </div>
       )}
 
       <div className="pt-2 border-t border-slate-800/60 flex items-center justify-between text-[10px] text-slate-500">

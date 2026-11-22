@@ -12,6 +12,7 @@ export interface TaskAssignee {
 export interface Task {
   id: string;
   project: string;
+  number: number;
   title: string;
   description: string;
   status: TaskStatus;
@@ -19,6 +20,7 @@ export interface Task {
   assignee?: string | null;
   assignee_detail?: TaskAssignee | null;
   due_date?: string | null;
+  completed_at: string | null;
   created_at: string;
   updated_at: string;
 }

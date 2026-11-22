@@ -1,6 +1,6 @@
 import uuid
 from django.conf import settings
-from django.db import models
+from django.db import models, router, transaction
 from django.utils import timezone
 from django.utils.text import slugify
 
@@ -61,6 +61,7 @@ class Project(BaseModel):
     )
     name = models.CharField(max_length=100)
     description = models.TextField(blank=True, default="")
+    last_task_number = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ["-created_at"]
@@ -89,6 +90,7 @@ class Task(BaseModel):
         on_delete=models.CASCADE,
         related_name="tasks",
     )
+    number = models.PositiveIntegerField(editable=False)
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")
     status = models.CharField(
@@ -111,11 +113,76 @@ class Task(BaseModel):
         related_name="assigned_tasks",
     )
     due_date = models.DateField(null=True, blank=True)
+    completed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text=(
+            "For tasks already DONE when this field was added, this is "
+            "approximated from updated_at."
+        ),
+    )
 
     class Meta:
         ordering = ["created_at"]
         verbose_name = "Task"
         verbose_name_plural = "Tasks"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project", "number"],
+                name="task_project_number_uniq",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(number__gte=1),
+                name="task_number_positive",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+
+        if self._state.adding:
+            with transaction.atomic(using=using):
+                project = (
+                    Project.objects.using(using)
+                    .select_for_update()
+                    .get(pk=self.project_id)
+                )
+                project.last_task_number += 1
+                project.save(
+                    using=using,
+                    update_fields=["last_task_number"],
+                )
+                self.number = project.last_task_number
+                self.completed_at = (
+                    timezone.now() if self.status == self.StatusChoices.DONE else None
+                )
+                super().save(*args, **kwargs)
+            return
+
+        with transaction.atomic(using=using):
+            current = (
+                type(self)
+                .objects.using(using)
+                .select_for_update()
+                .only("status", "number", "completed_at")
+                .get(pk=self.pk)
+            )
+            self.number = current.number
+
+            update_fields = kwargs.get("update_fields")
+            status_is_saved = update_fields is None or "status" in update_fields
+            status_changed = status_is_saved and self.status != current.status
+            if status_changed:
+                self.completed_at = (
+                    timezone.now() if self.status == self.StatusChoices.DONE else None
+                )
+                if update_fields is not None:
+                    kwargs["update_fields"] = set(update_fields) | {"completed_at"}
+            else:
+                self.completed_at = current.completed_at
+
+            super().save(*args, **kwargs)
 
     def __str__(self):
         return f"[{self.status}] {self.title}"

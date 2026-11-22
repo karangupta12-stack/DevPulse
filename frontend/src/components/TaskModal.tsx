@@ -8,6 +8,7 @@ import type {
   TaskPriority,
   CreateTaskPayload,
 } from '../types/task';
+import { formatCompletedDate } from '../utils/taskDisplay';
 
 interface TaskModalProps {
   isOpen: boolean;
@@ -66,6 +67,10 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   }, [isOpen, workspaceId]);
 
   if (!isOpen) return null;
+  const formattedCompletedDate =
+    taskToEdit?.status === 'DONE'
+      ? formatCompletedDate(taskToEdit.completed_at)
+      : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -103,9 +108,23 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-150">
       <div className="w-full max-w-lg rounded-2xl bg-[#111625] border border-slate-800 shadow-2xl p-6 relative">
         <div className="flex items-center justify-between pb-4 border-b border-slate-800/80 mb-5">
-          <h3 className="text-base font-semibold text-white">
-            {taskToEdit ? 'Edit Task' : 'Create New Task'}
-          </h3>
+          <div>
+            <div className="flex items-center gap-2">
+              {taskToEdit && (
+                <span className="text-xs font-mono text-slate-500">
+                  #{taskToEdit.number}
+                </span>
+              )}
+              <h3 className="text-base font-semibold text-white">
+                {taskToEdit ? 'Edit Task' : 'Create New Task'}
+              </h3>
+            </div>
+            {formattedCompletedDate && (
+              <p className="mt-1 text-[11px] text-emerald-400/80">
+                Completed {formattedCompletedDate}
+              </p>
+            )}
+          </div>
           <button
             type="button"
             id="close-task-modal-btn"

@@ -79,6 +79,7 @@ class TaskSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "project",
+            "number",
             "title",
             "description",
             "status",
@@ -86,10 +87,19 @@ class TaskSerializer(serializers.ModelSerializer):
             "assignee",
             "assignee_detail",
             "due_date",
+            "completed_at",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "project", "assignee_detail", "created_at", "updated_at"]
+        read_only_fields = [
+            "id",
+            "project",
+            "number",
+            "assignee_detail",
+            "completed_at",
+            "created_at",
+            "updated_at",
+        ]
 
     def _get_workspace(self):
         instance = getattr(self, "instance", None)

@@ -1,4 +1,6 @@
+import time
 import uuid
+
 from django.contrib.auth import get_user_model
 from django.urls import reverse
 from rest_framework import status
@@ -458,6 +460,106 @@ class TaskAPITests(APITestCase):
         self.assertEqual(list_res.status_code, status.HTTP_200_OK)
         self.assertEqual(len(list_res.data), 1)
         self.assertEqual(list_res.data[0]["id"], task_id)
+
+    def test_task_numbers_are_sequential_per_project_and_server_controlled(self):
+        self.client.force_authenticate(user=self.user1)
+        other_project = Project.objects.create(
+            workspace=self.workspace,
+            name="Other Project",
+        )
+
+        payload = {
+            "title": "First task",
+            "number": 99,
+            "completed_at": "2026-01-01T00:00:00Z",
+        }
+        first_response = self.client.post(
+            self.project_tasks_url, payload, format="json"
+        )
+        self.assertEqual(first_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(first_response.data["number"], 1)
+        self.assertIsNone(first_response.data["completed_at"])
+
+        task = Task.objects.get(pk=first_response.data["id"])
+        task.number = 99
+        task.save()
+        task.refresh_from_db()
+        self.assertEqual(task.number, 1)
+
+        second_response = self.client.post(
+            self.project_tasks_url, {"title": "Second task"}, format="json"
+        )
+        self.assertEqual(second_response.data["number"], 2)
+
+        other_project_url = reverse(
+            "project-tasks", kwargs={"project_id": other_project.id}
+        )
+        other_response = self.client.post(
+            other_project_url, {"title": "Other project task"}, format="json"
+        )
+        self.assertEqual(other_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(other_response.data["number"], 1)
+
+    def test_completed_at_tracks_status_transitions_and_is_server_controlled(self):
+        self.client.force_authenticate(user=self.user1)
+        create_response = self.client.post(
+            self.project_tasks_url,
+            {
+                "title": "Completion lifecycle",
+                "completed_at": "2000-01-01T00:00:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(create_response.status_code, status.HTTP_201_CREATED)
+        task_id = create_response.data["id"]
+        task_url = reverse("task-detail", kwargs={"pk": task_id})
+
+        completed_response = self.client.patch(
+            task_url,
+            {
+                "status": "DONE",
+                "completed_at": "2000-01-01T00:00:00Z",
+                "number": 900,
+            },
+            format="json",
+        )
+        self.assertEqual(completed_response.status_code, status.HTTP_200_OK)
+        first_completed_at = completed_response.data["completed_at"]
+        self.assertIsNotNone(first_completed_at)
+        self.assertNotEqual(first_completed_at, "2000-01-01T00:00:00Z")
+        self.assertEqual(completed_response.data["number"], 1)
+
+        preserved_response = self.client.patch(
+            task_url, {"title": "Edited while done"}, format="json"
+        )
+        self.assertEqual(preserved_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(preserved_response.data["completed_at"], first_completed_at)
+
+        reopened_response = self.client.patch(
+            task_url, {"status": "IN_PROGRESS"}, format="json"
+        )
+        self.assertEqual(reopened_response.status_code, status.HTTP_200_OK)
+        self.assertIsNone(reopened_response.data["completed_at"])
+
+        time.sleep(0.01)
+        completed_again_response = self.client.patch(
+            task_url, {"status": "DONE"}, format="json"
+        )
+        self.assertEqual(completed_again_response.status_code, status.HTTP_200_OK)
+        self.assertGreater(
+            completed_again_response.data["completed_at"], first_completed_at
+        )
+
+    def test_task_created_as_done_gets_completion_timestamp(self):
+        self.client.force_authenticate(user=self.user1)
+        response = self.client.post(
+            self.project_tasks_url,
+            {"title": "Already completed", "status": "DONE"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["status"], "DONE")
+        self.assertIsNotNone(response.data["completed_at"])
 
     def test_project_task_access_follows_workspace_membership_roles(self):
         admin = User.objects.create_user(

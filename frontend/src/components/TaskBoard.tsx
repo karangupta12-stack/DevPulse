@@ -164,7 +164,10 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
     setDraggedTaskId(null);
 
     try {
-      await tasksApi.updateTask(task.id, { status: targetStatus });
+      const updated = await tasksApi.updateTask(task.id, { status: targetStatus });
+      setTasks((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
+      );
     } catch (err: unknown) {
       // Revert on error
       setTasks(previousTasks);
