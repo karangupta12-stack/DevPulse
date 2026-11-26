@@ -58,6 +58,7 @@ INSTALLED_APPS = [
     "workspaces",
     "notifications",
     "search",
+    "github_sync",
 ]
 
 MIDDLEWARE = [
@@ -81,6 +82,7 @@ CLOUDINARY_AUTH_TOKEN_KEY = config("CLOUDINARY_AUTH_TOKEN_KEY", default="")
 CLOUDINARY_DELIVERY_URL_TTL_SECONDS = config(
     "CLOUDINARY_DELIVERY_URL_TTL_SECONDS", default=300, cast=int
 )
+GITHUB_TOKEN_ENCRYPTION_KEY = config("GITHUB_TOKEN_ENCRYPTION_KEY", default="")
 
 ROOT_URLCONF = 'projectos.urls'
 

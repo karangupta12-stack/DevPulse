@@ -8,4 +8,5 @@ urlpatterns = [
     path("api/", include("workspaces.urls")),
     path("api/", include("notifications.urls")),
     path("api/", include("search.urls")),
+    path("api/", include("github_sync.urls")),
 ]

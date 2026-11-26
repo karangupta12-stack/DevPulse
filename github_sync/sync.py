@@ -1,0 +1,512 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+import time
+from typing import Any
+import uuid
+
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from .client import (
+    DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    OPEN_PR_REVIEWS_CAP,
+    GitHubClient,
+    GitHubClientError,
+    parse_github_datetime,
+)
+from .crypto import TokenEncryptionError, decrypt_token
+from .models import (
+    GitHubCommit,
+    GitHubConnection,
+    GitHubPullRequest,
+    GitHubWorkflowRun,
+)
+
+SYNC_LOOKBACK_DAYS = 90
+SYNC_TIME_BUDGET_SECONDS = 60.0
+SYNC_LOCK_LEASE_SECONDS = 120
+COMMIT_BODY_MAX_LENGTH = 4000
+
+
+class GitHubNotConnectedError(Exception):
+    """Raised when a project has no active GitHub connection."""
+
+
+class SyncAlreadyRunningError(Exception):
+    """Raised when another sync holds an active lease for the project."""
+
+
+@dataclass
+class ResourceSyncCounts:
+    added: int = 0
+    updated: int = 0
+
+
+@dataclass
+class SyncResult:
+    status: str
+    error: str = ""
+    last_synced_at: datetime | None = None
+    commits: ResourceSyncCounts = field(default_factory=ResourceSyncCounts)
+    pull_requests: ResourceSyncCounts = field(default_factory=ResourceSyncCounts)
+    workflow_runs: ResourceSyncCounts = field(default_factory=ResourceSyncCounts)
+    resource_errors: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "error": self.error,
+            "last_synced_at": self.last_synced_at.isoformat() if self.last_synced_at else None,
+            "commits": {"added": self.commits.added, "updated": self.commits.updated},
+            "pull_requests": {
+                "added": self.pull_requests.added,
+                "updated": self.pull_requests.updated,
+            },
+            "workflow_runs": {
+                "added": self.workflow_runs.added,
+                "updated": self.workflow_runs.updated,
+            },
+            "resource_errors": self.resource_errors,
+        }
+
+
+def _split_commit_message(message: str) -> tuple[str, str]:
+    lines = (message or "").splitlines()
+    if not lines:
+        return "(no message)", ""
+    headline = lines[0].strip()[:255] or "(no message)"
+    body = "\n".join(lines[1:]).strip()[:COMMIT_BODY_MAX_LENGTH]
+    return headline, body
+
+
+def _persist_commits(project, raw_commits: list[dict[str, Any]]) -> ResourceSyncCounts:
+    parsed_by_sha: dict[str, dict[str, Any]] = {}
+    for item in raw_commits:
+        sha = (item.get("sha") or "").strip()[:40]
+        if not sha:
+            continue
+        commit_obj = item.get("commit") or {}
+        author_meta = commit_obj.get("author") or {}
+        committer_meta = commit_obj.get("committer") or {}
+        gh_author = item.get("author") or {}
+
+        author_login = gh_author.get("login")
+        if author_login is not None:
+            author_login = str(author_login)[:100] or None
+
+        author_name = author_meta.get("name")
+        if author_name is not None:
+            author_name = str(author_name)[:255] or None
+
+        headline, body = _split_commit_message(commit_obj.get("message") or "")
+        committed_at = (
+            parse_github_datetime(author_meta.get("date"))
+            or parse_github_datetime(committer_meta.get("date"))
+            or timezone.now()
+        )
+        parsed_by_sha[sha] = {
+            "author_login": author_login,
+            "author_name": author_name,
+            "message_headline": headline,
+            "message_body": body,
+            "committed_at": committed_at,
+        }
+
+    if not parsed_by_sha:
+        return ResourceSyncCounts()
+
+    with transaction.atomic():
+        existing_map = {
+            c.sha: c
+            for c in GitHubCommit.objects.filter(
+                project=project,
+                sha__in=list(parsed_by_sha.keys()),
+            )
+        }
+        to_create: list[GitHubCommit] = []
+        to_update: list[GitHubCommit] = []
+        now = timezone.now()
+
+        for sha, fields in parsed_by_sha.items():
+            existing = existing_map.get(sha)
+            if existing is None:
+                to_create.append(GitHubCommit(project=project, sha=sha, **fields))
+            else:
+                changed = False
+                for key, value in fields.items():
+                    if getattr(existing, key) != value:
+                        setattr(existing, key, value)
+                        changed = True
+                if changed:
+                    existing.updated_at = now
+                    to_update.append(existing)
+
+        if to_create:
+            GitHubCommit.objects.bulk_create(to_create)
+        if to_update:
+            GitHubCommit.objects.bulk_update(
+                to_update,
+                [
+                    "author_login",
+                    "author_name",
+                    "message_headline",
+                    "message_body",
+                    "committed_at",
+                    "updated_at",
+                ],
+            )
+    return ResourceSyncCounts(added=len(to_create), updated=len(to_update))
+
+
+def _compute_first_review_at(
+    reviews: list[dict[str, Any]],
+    pr_author_login: str | None,
+) -> datetime | None:
+    author_norm = (pr_author_login or "").strip().lower()
+    qualifying_dates: list[datetime] = []
+    for review in reviews:
+        if (review.get("state") or "").upper() == "PENDING":
+            continue
+        reviewer_login = ((review.get("user") or {}).get("login") or "").strip().lower()
+        if author_norm and reviewer_login == author_norm:
+            continue
+        submitted_at = parse_github_datetime(review.get("submitted_at"))
+        if submitted_at is not None:
+            qualifying_dates.append(submitted_at)
+    return min(qualifying_dates) if qualifying_dates else None
+
+
+def _persist_pull_requests(
+    project,
+    raw_prs: list[dict[str, Any]],
+    review_dates_by_number: dict[int, datetime | None],
+) -> ResourceSyncCounts:
+    parsed_by_number: dict[int, dict[str, Any]] = {}
+    for item in raw_prs:
+        number = item.get("number")
+        if not isinstance(number, int) or number < 1:
+            continue
+        state = str(item.get("state") or "open")[:20]
+        created_at = parse_github_datetime(item.get("created_at")) or timezone.now()
+        merged_at = parse_github_datetime(item.get("merged_at"))
+        closed_at = parse_github_datetime(item.get("closed_at"))
+        head_branch = str(((item.get("head") or {}).get("ref") or ""))[:255]
+        title = str(item.get("title") or "")[:255] or f"PR #{number}"
+
+        fields: dict[str, Any] = {
+            "title": title,
+            "head_branch": head_branch,
+            "state": state,
+            "created_at": created_at,
+            "merged_at": merged_at,
+            "closed_at": closed_at,
+        }
+        if state != "open":
+            # Non-open PRs keep first_review_at as null ("unknown").
+            fields["first_review_at"] = None
+        elif number in review_dates_by_number:
+            fields["first_review_at"] = review_dates_by_number[number]
+
+        parsed_by_number[number] = fields
+
+    if not parsed_by_number:
+        return ResourceSyncCounts()
+
+    with transaction.atomic():
+        existing_map = {
+            pr.number: pr
+            for pr in GitHubPullRequest.objects.filter(
+                project=project,
+                number__in=list(parsed_by_number.keys()),
+            )
+        }
+        to_create: list[GitHubPullRequest] = []
+        to_update: list[GitHubPullRequest] = []
+        now = timezone.now()
+
+        for number, fields in parsed_by_number.items():
+            existing = existing_map.get(number)
+            if existing is None:
+                create_fields = dict(fields)
+                create_fields.setdefault("first_review_at", None)
+                to_create.append(
+                    GitHubPullRequest(project=project, number=number, **create_fields)
+                )
+            else:
+                changed = False
+                for key, value in fields.items():
+                    if getattr(existing, key) != value:
+                        setattr(existing, key, value)
+                        changed = True
+                if changed:
+                    existing.updated_at = now
+                    to_update.append(existing)
+
+        if to_create:
+            GitHubPullRequest.objects.bulk_create(to_create)
+        if to_update:
+            GitHubPullRequest.objects.bulk_update(
+                to_update,
+                [
+                    "title",
+                    "head_branch",
+                    "state",
+                    "created_at",
+                    "merged_at",
+                    "closed_at",
+                    "first_review_at",
+                    "updated_at",
+                ],
+            )
+    return ResourceSyncCounts(added=len(to_create), updated=len(to_update))
+
+
+def _persist_workflow_runs(
+    project, raw_runs: list[dict[str, Any]]
+) -> ResourceSyncCounts:
+    parsed_by_run_id: dict[int, dict[str, Any]] = {}
+    for item in raw_runs:
+        run_id = item.get("id")
+        if not isinstance(run_id, int):
+            continue
+        status_val = str(item.get("status") or "")[:50]
+        conclusion = item.get("conclusion")
+        if conclusion is not None:
+            conclusion = str(conclusion)[:50] or None
+        workflow_name = str(item.get("name") or "")[:255]
+        started_at = parse_github_datetime(
+            item.get("run_started_at") or item.get("created_at")
+        )
+        ended_at = (
+            parse_github_datetime(item.get("updated_at"))
+            if status_val == "completed"
+            else None
+        )
+        parsed_by_run_id[run_id] = {
+            "workflow_name": workflow_name,
+            "status": status_val,
+            "conclusion": conclusion,
+            "started_at": started_at,
+            "ended_at": ended_at,
+        }
+
+    if not parsed_by_run_id:
+        return ResourceSyncCounts()
+
+    with transaction.atomic():
+        existing_map = {
+            run.run_id: run
+            for run in GitHubWorkflowRun.objects.filter(
+                project=project,
+                run_id__in=list(parsed_by_run_id.keys()),
+            )
+        }
+        to_create: list[GitHubWorkflowRun] = []
+        to_update: list[GitHubWorkflowRun] = []
+        now = timezone.now()
+
+        for run_id, fields in parsed_by_run_id.items():
+            existing = existing_map.get(run_id)
+            if existing is None:
+                to_create.append(
+                    GitHubWorkflowRun(project=project, run_id=run_id, **fields)
+                )
+            else:
+                changed = False
+                for key, value in fields.items():
+                    if getattr(existing, key) != value:
+                        setattr(existing, key, value)
+                        changed = True
+                if changed:
+                    existing.updated_at = now
+                    to_update.append(existing)
+
+        if to_create:
+            GitHubWorkflowRun.objects.bulk_create(to_create)
+        if to_update:
+            GitHubWorkflowRun.objects.bulk_update(
+                to_update,
+                [
+                    "workflow_name",
+                    "status",
+                    "conclusion",
+                    "started_at",
+                    "ended_at",
+                    "updated_at",
+                ],
+            )
+    return ResourceSyncCounts(added=len(to_create), updated=len(to_update))
+
+
+def sync_project_github(
+    project,
+    *,
+    time_budget_seconds: float = SYNC_TIME_BUDGET_SECONDS,
+    request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    transport=None,
+) -> SyncResult:
+    """
+    Synchronize commits, pull requests (+ open PR reviews), and workflow runs
+    for a connected project.
+
+    Trade-off note:
+    Fetching PR reviews requires 1 API request per open PR. To keep sync latency
+    and rate-limit consumption bounded, review lookups are restricted to open
+    PRs ordered oldest-created first and capped at OPEN_PR_REVIEWS_CAP (30).
+    Non-open PRs leave first_review_at as null ("unknown").
+    """
+    connection = GitHubConnection.objects.filter(project=project).first()
+    if connection is None or not connection.encrypted_token:
+        raise GitHubNotConnectedError("GitHub repository is not connected for this project.")
+
+    now = timezone.now()
+    lease_until = now + timedelta(seconds=SYNC_LOCK_LEASE_SECONDS)
+    lock_token = uuid.uuid4()
+
+    acquired = (
+        GitHubConnection.objects.filter(pk=connection.pk)
+        .filter(Q(sync_lock_until__isnull=True) | Q(sync_lock_until__lte=now))
+        .update(
+            sync_lock_until=lease_until,
+            sync_lock_token=lock_token,
+            last_sync_status=GitHubConnection.SyncStatus.RUNNING,
+        )
+    )
+    if acquired == 0:
+        raise SyncAlreadyRunningError(
+            "A GitHub sync is already in progress for this project."
+        )
+
+    result = SyncResult(status=GitHubConnection.SyncStatus.FAILED)
+    succeeded_resources = 0
+    failed_resources = 0
+
+    try:
+        try:
+            token = decrypt_token(connection.encrypted_token)
+        except TokenEncryptionError as exc:
+            result.error = str(exc)
+            GitHubConnection.objects.filter(pk=connection.pk).update(
+                last_sync_status=GitHubConnection.SyncStatus.FAILED,
+                last_sync_error=result.error,
+            )
+            return result
+
+        client = GitHubClient(
+            token,
+            timeout_seconds=request_timeout_seconds,
+            transport=transport,
+        )
+        since = now - timedelta(days=SYNC_LOOKBACK_DAYS)
+        deadline = time.monotonic() + time_budget_seconds
+
+        # 1. Commits
+        try:
+            raw_commits = client.fetch_commits(
+                connection.owner,
+                connection.repo,
+                since,
+                deadline_monotonic=deadline,
+            )
+            result.commits = _persist_commits(project, raw_commits)
+            succeeded_resources += 1
+        except GitHubClientError as exc:
+            failed_resources += 1
+            result.resource_errors["commits"] = str(exc)
+
+        # 2. Pull requests (+ bounded open PR reviews)
+        try:
+            raw_prs = client.fetch_pull_requests(
+                connection.owner,
+                connection.repo,
+                since,
+                deadline_monotonic=deadline,
+            )
+            open_prs = [
+                pr
+                for pr in raw_prs
+                if pr.get("state") == "open" and isinstance(pr.get("number"), int)
+            ]
+            open_prs.sort(
+                key=lambda pr: parse_github_datetime(pr.get("created_at"))
+                or datetime.max.replace(tzinfo=timezone.utc)
+            )
+            review_dates_by_number: dict[int, datetime | None] = {}
+            for pr in open_prs[:OPEN_PR_REVIEWS_CAP]:
+                pr_number = pr["number"]
+                try:
+                    reviews = client.fetch_pr_reviews(
+                        connection.owner,
+                        connection.repo,
+                        pr_number,
+                        deadline_monotonic=deadline,
+                    )
+                    pr_author = (pr.get("user") or {}).get("login")
+                    review_dates_by_number[pr_number] = _compute_first_review_at(
+                        reviews, pr_author
+                    )
+                except GitHubClientError as exc:
+                    result.resource_errors["pull_request_reviews"] = str(exc)
+                    break
+
+            result.pull_requests = _persist_pull_requests(
+                project, raw_prs, review_dates_by_number
+            )
+            succeeded_resources += 1
+        except GitHubClientError as exc:
+            failed_resources += 1
+            result.resource_errors["pull_requests"] = str(exc)
+
+        # 3. Workflow runs
+        try:
+            raw_runs = client.fetch_workflow_runs(
+                connection.owner,
+                connection.repo,
+                since,
+                deadline_monotonic=deadline,
+            )
+            result.workflow_runs = _persist_workflow_runs(project, raw_runs)
+            succeeded_resources += 1
+        except GitHubClientError as exc:
+            failed_resources += 1
+            result.resource_errors["workflow_runs"] = str(exc)
+
+        has_partial_review_error = "pull_request_reviews" in result.resource_errors
+        if failed_resources == 0 and not has_partial_review_error:
+            result.status = GitHubConnection.SyncStatus.SUCCESS
+            result.error = ""
+            synced_at = timezone.now()
+            result.last_synced_at = synced_at
+        elif succeeded_resources > 0:
+            result.status = GitHubConnection.SyncStatus.PARTIAL
+            result.error = "; ".join(
+                f"{k}: {v}" for k, v in result.resource_errors.items()
+            )
+            synced_at = timezone.now()
+            result.last_synced_at = synced_at
+        else:
+            result.status = GitHubConnection.SyncStatus.FAILED
+            result.error = "; ".join(
+                f"{k}: {v}" for k, v in result.resource_errors.items()
+            )
+            synced_at = connection.last_synced_at
+            result.last_synced_at = synced_at
+
+        GitHubConnection.objects.filter(pk=connection.pk).update(
+            last_sync_status=result.status,
+            last_sync_error=result.error,
+            last_synced_at=synced_at,
+        )
+        return result
+    finally:
+        # Release lock only if our lock_token is still the active holder.
+        GitHubConnection.objects.filter(
+            pk=connection.pk,
+            sync_lock_token=lock_token,
+        ).update(
+            sync_lock_until=None,
+            sync_lock_token=None,
+        )
