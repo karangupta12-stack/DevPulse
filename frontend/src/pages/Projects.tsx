@@ -22,7 +22,7 @@ export const Projects: React.FC = () => {
   const locationState = location.state as {
     notificationProjectId?: string;
     searchProjectId?: string;
-    projectTab?: 'tasks' | 'docs' | 'api' | 'files';
+    projectTab?: 'tasks' | 'docs' | 'api' | 'files' | 'insights';
   } | null;
   const notificationProjectId = locationState?.notificationProjectId;
   const searchProjectId = locationState?.searchProjectId;

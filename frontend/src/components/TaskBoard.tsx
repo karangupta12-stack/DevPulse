@@ -14,6 +14,7 @@ import {
   Code2,
   Files,
   Eye,
+  GitBranch,
 } from 'lucide-react';
 import type { Project } from '../types/workspace';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -28,10 +29,11 @@ import { TaskModal } from './TaskModal';
 import { ProjectDocs } from './ProjectDocs';
 import { ApiWorkspace } from './ApiWorkspace';
 import { ProjectFileStorage } from './ProjectFileStorage';
+import { GitHubInsights } from './GitHubInsights';
 
 interface TaskBoardProps {
   project: Project;
-  initialTab?: 'tasks' | 'docs' | 'api' | 'files';
+  initialTab?: 'tasks' | 'docs' | 'api' | 'files' | 'insights';
   onBack: () => void;
 }
 
@@ -79,7 +81,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
   const canManageTasks =
     currentWorkspaceRole !== null && currentWorkspaceRole !== 'VIEWER';
   const [activeTab, setActiveTab] = useState<
-    'tasks' | 'docs' | 'api' | 'files'
+    'tasks' | 'docs' | 'api' | 'files' | 'insights'
   >(initialTab ?? 'tasks');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -230,7 +232,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
 
         <div className="flex items-center gap-3 self-end sm:self-auto">
           {/* Tabs for Tasks vs Documentation */}
-          <div className="flex items-center p-0.5 rounded-xl bg-[#0c101c] border border-slate-800">
+          <div className="flex flex-wrap items-center p-0.5 rounded-xl bg-[#0c101c] border border-slate-800">
             <button
               type="button"
               id="project-tab-tasks"
@@ -283,6 +285,19 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
               <Files className="w-3.5 h-3.5" />
               <span>File Storage</span>
             </button>
+            <button
+              type="button"
+              id="project-tab-insights"
+              onClick={() => setActiveTab('insights')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                activeTab === 'insights'
+                  ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+              <span>Insights</span>
+            </button>
           </div>
 
           {activeTab === 'tasks' && canManageTasks && (
@@ -305,6 +320,8 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
         <ApiWorkspace project={project} canEdit={canManageTasks} />
       ) : activeTab === 'files' ? (
         <ProjectFileStorage project={project} role={currentWorkspaceRole} />
+      ) : activeTab === 'insights' ? (
+        <GitHubInsights project={project} role={currentWorkspaceRole} />
       ) : (
         <>
           {/* Global Board Error */}
