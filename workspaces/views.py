@@ -1,6 +1,7 @@
 import datetime
 from itertools import chain
 from django.db import models, transaction
+from django.db.models import Count, OuterRef, Prefetch, Q, Subquery
 from django.http import Http404
 from django.utils import timezone
 from rest_framework import generics, permissions, status, viewsets
@@ -22,10 +23,12 @@ from .serializers import (
     DocumentSerializer,
     ProjectSerializer,
     TaskSerializer,
+    TaskListSerializer,
     WorkspaceInvitationSerializer,
     WorkspaceMembershipSerializer,
     WorkspaceSerializer,
 )
+from github_sync.models import GitHubWorkflowRun, TaskGitHubLink
 from notifications.events import notify_task_assigned, notify_task_status_changed
 from search.outbox import (
     enqueue_delete_events,
@@ -177,6 +180,11 @@ class ProjectTaskListCreateView(generics.ListCreateAPIView):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = TaskSerializer
 
+    def get_serializer_class(self):
+        if self.request.method == "GET":
+            return TaskListSerializer
+        return TaskSerializer
+
     def get_project(self, require_write=False):
         project_id = self.kwargs.get("project_id")
         project = get_object_or_404(Project, id=project_id)
@@ -189,7 +197,16 @@ class ProjectTaskListCreateView(generics.ListCreateAPIView):
         if getattr(self, "swagger_fake_view", False):
             return Task.objects.none()
         project = self.get_project()
-        return Task.objects.filter(project=project)
+        return (
+            Task.objects.filter(project=project)
+            .select_related("project", "assignee")
+            .annotate(
+                linked_pull_request_count=Count(
+                    "github_links__pull_request", distinct=True
+                ),
+                linked_commit_count=Count("github_links__commit", distinct=True),
+            )
+        )
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -242,10 +259,30 @@ class TaskDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Task.objects.none()
+        latest_ci_conclusion = (
+            GitHubWorkflowRun.objects.filter(
+                project_id=OuterRef("pull_request__project_id"),
+                head_sha__isnull=False,
+                head_sha=OuterRef("pull_request__head_sha"),
+                started_at__isnull=False,
+            )
+            .order_by("-started_at", "-run_id")
+            .values("conclusion")[:1]
+        )
+        github_links = TaskGitHubLink.objects.select_related(
+            "commit", "pull_request"
+        ).annotate(
+            latest_ci_conclusion=Subquery(latest_ci_conclusion)
+        )
         return Task.objects.filter(
             models.Q(project__workspace__owner=self.request.user)
             | models.Q(project__workspace__memberships__user=self.request.user)
-        ).distinct()
+        ).select_related("project__workspace", "assignee").annotate(
+            linked_pull_request_count=Count(
+                "github_links__pull_request", distinct=True
+            ),
+            linked_commit_count=Count("github_links__commit", distinct=True),
+        ).prefetch_related(Prefetch("github_links", queryset=github_links)).distinct()
 
     def get_object(self):
         task = super().get_object()

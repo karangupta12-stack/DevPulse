@@ -4,7 +4,10 @@ from unittest.mock import patch
 import uuid
 
 from cryptography.fernet import Fernet
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, connection, transaction
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 import httpx
@@ -12,7 +15,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from users.models import User
-from workspaces.models import Project, Workspace, WorkspaceMembership
+from workspaces.models import Project, Task, Workspace, WorkspaceMembership
 
 from .client import (
     COMMITS_CAP,
@@ -35,9 +38,20 @@ from .models import (
     GitHubCommit,
     GitHubConnection,
     GitHubPullRequest,
+    TaskGitHubLink,
     GitHubWorkflowRun,
 )
-from .sync import SyncAlreadyRunningError, sync_project_github
+from .sync import (
+    SyncAlreadyRunningError,
+    _persist_pull_requests,
+    _persist_workflow_runs,
+    sync_project_github,
+)
+from .task_references import (
+    build_task_github_link,
+    parse_task_references,
+    recompute_task_github_links,
+)
 
 TEST_FERNET_KEY = Fernet.generate_key().decode("utf-8")
 
@@ -303,7 +317,7 @@ class GitHubIntegrationAPITests(TestCase):
                                 "title": "Stale Open PR",
                                 "state": "open",
                                 "user": {"login": "alice"},
-                                "head": {"ref": "feat/stale"},
+                                "head": {"ref": "feat/stale", "sha": "d" * 40},
                                 "created_at": stale_open_iso,
                                 "updated_at": stale_open_iso,
                                 "merged_at": None,
@@ -319,7 +333,7 @@ class GitHubIntegrationAPITests(TestCase):
                             "title": "Merged PR",
                             "state": "closed",
                             "user": {"login": "bob"},
-                            "head": {"ref": "fix/bug"},
+                            "head": {"ref": "fix/bug", "sha": "e" * 40},
                             "created_at": recent_iso,
                             "updated_at": recent_iso,
                             "merged_at": recent_iso,
@@ -351,6 +365,8 @@ class GitHubIntegrationAPITests(TestCase):
                                 "conclusion": "success",
                                 "run_started_at": recent_iso,
                                 "updated_at": recent_iso,
+                                "head_sha": "d" * 40,
+                                "head_branch": "feat/stale",
                             }
                         ]
                     },
@@ -372,12 +388,17 @@ class GitHubIntegrationAPITests(TestCase):
 
         open_pr = GitHubPullRequest.objects.get(project=self.project, number=10)
         self.assertIsNotNone(open_pr.first_review_at)
+        self.assertEqual(open_pr.head_sha, "d" * 40)
         self.assertEqual(
             open_pr.first_review_at,
             datetime.fromisoformat(review_iso.replace("Z", "+00:00")),
         )
         closed_pr = GitHubPullRequest.objects.get(project=self.project, number=12)
         self.assertIsNone(closed_pr.first_review_at)
+        self.assertEqual(closed_pr.head_sha, "e" * 40)
+        workflow_run = GitHubWorkflowRun.objects.get(project=self.project, run_id=5001)
+        self.assertEqual(workflow_run.head_sha, "d" * 40)
+        self.assertEqual(workflow_run.head_branch, "feat/stale")
 
         # Idempotent resync: added=0, updated=0
         result2 = sync_project_github(self.project, transport=transport)
@@ -389,6 +410,10 @@ class GitHubIntegrationAPITests(TestCase):
         self.assertEqual(result2.workflow_runs.updated, 0)
 
         # Disconnect clears connection and all snapshots
+        linked_task = Task.objects.create(project=self.project, title="Linked task")
+        TaskGitHubLink.objects.create(task=linked_task, commit=commit)
+        TaskGitHubLink.objects.create(task=linked_task, pull_request=open_pr)
+        self.assertEqual(TaskGitHubLink.objects.count(), 2)
         self.client.force_authenticate(user=self.owner)
         del_resp = self.client.delete(self._connect_url())
         self.assertEqual(del_resp.status_code, status.HTTP_204_NO_CONTENT)
@@ -396,6 +421,7 @@ class GitHubIntegrationAPITests(TestCase):
         self.assertEqual(GitHubCommit.objects.filter(project=self.project).count(), 0)
         self.assertEqual(GitHubPullRequest.objects.filter(project=self.project).count(), 0)
         self.assertEqual(GitHubWorkflowRun.objects.filter(project=self.project).count(), 0)
+        self.assertEqual(TaskGitHubLink.objects.count(), 0)
 
     def test_changing_repo_clears_old_snapshots_atomically(self):
         GitHubConnection.objects.create(
@@ -594,3 +620,460 @@ class GitHubIntegrationAPITests(TestCase):
         self.assertEqual(result.status, GitHubConnection.SyncStatus.FAILED)
         self.assertNotIn("Authorization", result.error)
         self.assertIn("timed out", result.error)
+
+    def test_sync_recomputes_task_links_from_upserted_snapshots(self):
+        GitHubConnection.objects.create(
+            project=self.project,
+            owner="octocat",
+            repo="hello",
+            encrypted_token=encrypt_token("ghp_task_refs_1234"),
+            token_last4="1234",
+        )
+        task = Task.objects.create(project=self.project, title="Referenced task")
+        committed_at = (timezone.now() - timedelta(days=1)).isoformat()
+
+        def transport_for(message):
+            def handler(request: httpx.Request) -> httpx.Response:
+                if request.url.path.endswith("/commits"):
+                    return httpx.Response(
+                        200,
+                        json=[
+                            {
+                                "sha": "9" * 40,
+                                "author": None,
+                                "commit": {
+                                    "author": {"date": committed_at},
+                                    "message": message,
+                                },
+                            }
+                        ],
+                    )
+                if request.url.path.endswith("/pulls"):
+                    return httpx.Response(200, json=[])
+                if request.url.path.endswith("/actions/runs"):
+                    return httpx.Response(200, json={"workflow_runs": []})
+                return httpx.Response(404)
+
+            return httpx.MockTransport(handler)
+
+        first_result = sync_project_github(
+            self.project, transport=transport_for("TASK-1 referenced")
+        )
+        self.assertEqual(first_result.status, GitHubConnection.SyncStatus.SUCCESS)
+        commit = GitHubCommit.objects.get(project=self.project, sha="9" * 40)
+        self.assertTrue(TaskGitHubLink.objects.filter(task=task, commit=commit).exists())
+
+        second_result = sync_project_github(
+            self.project, transport=transport_for("Reference removed")
+        )
+        self.assertEqual(second_result.status, GitHubConnection.SyncStatus.SUCCESS)
+        self.assertFalse(TaskGitHubLink.objects.filter(task=task, commit=commit).exists())
+
+
+class TaskReferenceParserTests(TestCase):
+    def test_reference_boundaries_case_and_multiple_matches(self):
+        references = parse_task_references(
+            "TASK-0 task-12 TASK-3 and TASK-12; TASK-1234567 "
+            "MYTASK-14 TASK-15abc xTASK-16 TASK-17x"
+        )
+        self.assertEqual(references, {0, 3, 12})
+
+
+class TaskGitHubLinkTests(TestCase):
+    def setUp(self):
+        owner = User.objects.create_user(
+            email="task-links@example.com", name="Task Links", password="password123"
+        )
+        workspace = Workspace.objects.create(name="Task Link Workspace", owner=owner)
+        self.project = Project.objects.create(workspace=workspace, name="Primary")
+        self.other_project = Project.objects.create(workspace=workspace, name="Other")
+        self.tasks = [
+            Task.objects.create(project=self.project, title=f"Task {number}")
+            for number in range(1, 5)
+        ]
+        self.other_task = Task.objects.create(
+            project=self.other_project, title="Other project task"
+        )
+
+    def test_recompute_scans_commit_fields_and_only_pr_title_and_branch(self):
+        commit = GitHubCommit.objects.create(
+            project=self.project,
+            sha="a" * 40,
+            message_headline="TASK-1 task-1 TASK-0 TASK-1234567",
+            message_body="Work for TASK-2 and unrelated TASK-99 MYTASK-4 TASK-3abc",
+            committed_at=timezone.now(),
+        )
+        _persist_pull_requests(
+            self.project,
+            [
+                {
+                    "number": 20,
+                    "title": "Handle TASK-1",
+                    "body": "TASK-4 must not link",
+                    "state": "open",
+                    "head": {"ref": "feature/task-3", "sha": "b" * 40},
+                    "created_at": timezone.now().isoformat(),
+                }
+            ],
+            {},
+        )
+
+        self.assertEqual(recompute_task_github_links(self.project), 4)
+        links = list(
+            TaskGitHubLink.objects.filter(task__project=self.project).order_by(
+                "task__number", "commit_id"
+            )
+        )
+        self.assertEqual(len(links), 4)
+        self.assertEqual(
+            set(
+                TaskGitHubLink.objects.filter(commit=commit).values_list(
+                    "task__number", flat=True
+                )
+            ),
+            {1, 2},
+        )
+        pr = GitHubPullRequest.objects.get(project=self.project, number=20)
+        self.assertEqual(
+            set(
+                TaskGitHubLink.objects.filter(pull_request=pr).values_list(
+                    "task__number", flat=True
+                )
+            ),
+            {1, 3},
+        )
+        self.assertFalse(
+            TaskGitHubLink.objects.filter(task=self.tasks[3]).exists()
+        )
+
+    def test_recompute_is_idempotent_and_removes_removed_references(self):
+        commit = GitHubCommit.objects.create(
+            project=self.project,
+            sha="c" * 40,
+            message_headline="TASK-1",
+            message_body="TASK-2",
+            committed_at=timezone.now(),
+        )
+        first_count = recompute_task_github_links(self.project)
+        self.assertEqual(first_count, 2)
+        self.assertEqual(recompute_task_github_links(self.project), 2)
+        self.assertEqual(TaskGitHubLink.objects.count(), 2)
+
+        commit.message_headline = "No task reference"
+        commit.save(update_fields=["message_headline"])
+        self.assertEqual(recompute_task_github_links(self.project), 1)
+        self.assertFalse(
+            TaskGitHubLink.objects.filter(task=self.tasks[0], commit=commit).exists()
+        )
+        self.assertTrue(
+            TaskGitHubLink.objects.filter(task=self.tasks[1], commit=commit).exists()
+        )
+
+    def test_recompute_is_project_scoped_and_link_builder_rejects_cross_project(self):
+        commit = GitHubCommit.objects.create(
+            project=self.project,
+            sha="d" * 40,
+            message_headline="TASK-1",
+            committed_at=timezone.now(),
+        )
+        recompute_task_github_links(self.project)
+        self.assertTrue(
+            TaskGitHubLink.objects.filter(task=self.tasks[0], commit=commit).exists()
+        )
+        self.assertFalse(
+            TaskGitHubLink.objects.filter(task=self.other_task, commit=commit).exists()
+        )
+        with self.assertRaises(ValidationError):
+            build_task_github_link(self.other_task, commit=commit)
+
+    def test_failed_replace_rolls_back_old_links(self):
+        commit = GitHubCommit.objects.create(
+            project=self.project,
+            sha="e" * 40,
+            message_headline="TASK-1",
+            committed_at=timezone.now(),
+        )
+        recompute_task_github_links(self.project)
+        old_link_id = TaskGitHubLink.objects.get(commit=commit).id
+        commit.message_headline = "TASK-2"
+        commit.save(update_fields=["message_headline"])
+
+        with patch(
+            "github_sync.task_references.TaskGitHubLink.objects.bulk_create",
+            side_effect=IntegrityError("simulated insert failure"),
+        ):
+            with self.assertRaises(IntegrityError):
+                recompute_task_github_links(self.project)
+
+        self.assertEqual(
+            list(
+                TaskGitHubLink.objects.filter(commit=commit).values_list(
+                    "id", flat=True
+                )
+            ),
+            [old_link_id],
+        )
+
+    def test_database_enforces_target_and_unique_constraints(self):
+        commit = GitHubCommit.objects.create(
+            project=self.project,
+            sha="f" * 40,
+            message_headline="Commit",
+            committed_at=timezone.now(),
+        )
+        pull_request = GitHubPullRequest.objects.create(
+            project=self.project,
+            number=30,
+            title="PR",
+            state="open",
+            created_at=timezone.now(),
+        )
+        task = self.tasks[0]
+        TaskGitHubLink.objects.create(task=task, commit=commit)
+        TaskGitHubLink.objects.create(task=task, pull_request=pull_request)
+
+        invalid_targets = [
+            {"task": self.tasks[1]},
+            {"task": self.tasks[1], "commit": commit, "pull_request": pull_request},
+        ]
+        for values in invalid_targets:
+            with self.subTest(values=values):
+                with self.assertRaises(IntegrityError):
+                    with transaction.atomic():
+                        TaskGitHubLink.objects.create(**values)
+
+        for values in (
+            {"task": task, "commit": commit},
+            {"task": task, "pull_request": pull_request},
+        ):
+            with self.subTest(unique_values=values):
+                with self.assertRaises(IntegrityError):
+                    with transaction.atomic():
+                        TaskGitHubLink.objects.create(**values)
+
+    def test_snapshot_upserts_populate_and_update_head_fields(self):
+        now = timezone.now()
+        pr_payload = {
+            "number": 50,
+            "title": "PR",
+            "state": "open",
+            "head": {"ref": "branch-one", "sha": "1" * 40},
+            "created_at": now.isoformat(),
+        }
+        _persist_pull_requests(self.project, [pr_payload], {})
+        pr_payload["head"] = {"ref": "branch-two", "sha": "2" * 40}
+        self.assertEqual(_persist_pull_requests(self.project, [pr_payload], {}).updated, 1)
+        pull_request = GitHubPullRequest.objects.get(project=self.project, number=50)
+        self.assertEqual(pull_request.head_sha, "2" * 40)
+        self.assertEqual(pull_request.head_branch, "branch-two")
+
+        run_payload = {
+            "id": 500,
+            "name": "CI",
+            "status": "completed",
+            "conclusion": "success",
+            "run_started_at": now.isoformat(),
+            "head_sha": "3" * 40,
+            "head_branch": "branch-three",
+        }
+        _persist_workflow_runs(self.project, [run_payload])
+        run_payload.update(head_sha="4" * 40, head_branch="branch-four")
+        self.assertEqual(_persist_workflow_runs(self.project, [run_payload]).updated, 1)
+        workflow_run = GitHubWorkflowRun.objects.get(project=self.project, run_id=500)
+        self.assertEqual(workflow_run.head_sha, "4" * 40)
+        self.assertEqual(workflow_run.head_branch, "branch-four")
+
+
+class TaskGitHubAPIResponseTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.owner = User.objects.create_user(
+            email="task-api-owner@example.com", name="Owner", password="password123"
+        )
+        self.member = User.objects.create_user(
+            email="task-api-member@example.com", name="Member", password="password123"
+        )
+        self.viewer = User.objects.create_user(
+            email="task-api-viewer@example.com", name="Viewer", password="password123"
+        )
+        self.workspace = Workspace.objects.create(name="Task API Workspace", owner=self.owner)
+        WorkspaceMembership.objects.create(
+            workspace=self.workspace,
+            user=self.member,
+            role=WorkspaceMembership.RoleChoices.MEMBER,
+        )
+        WorkspaceMembership.objects.create(
+            workspace=self.workspace,
+            user=self.viewer,
+            role=WorkspaceMembership.RoleChoices.VIEWER,
+        )
+        self.project = Project.objects.create(workspace=self.workspace, name="API project")
+        self.task = Task.objects.create(project=self.project, title="Linked task")
+        self.pull_request = GitHubPullRequest.objects.create(
+            project=self.project,
+            number=42,
+            title="Fix linked task",
+            state="closed",
+            merged_at=timezone.now(),
+            created_at=timezone.now(),
+            head_sha="a" * 40,
+        )
+        self.commit = GitHubCommit.objects.create(
+            project=self.project,
+            sha="b" * 40,
+            message_headline="Implement linked task",
+            committed_at=timezone.now(),
+        )
+        TaskGitHubLink.objects.create(task=self.task, pull_request=self.pull_request)
+        TaskGitHubLink.objects.create(task=self.task, commit=self.commit)
+        now = timezone.now()
+        GitHubWorkflowRun.objects.create(
+            project=self.project,
+            run_id=1,
+            workflow_name="Old matching run",
+            status="completed",
+            conclusion="failure",
+            started_at=now - timedelta(days=2),
+            head_sha="a" * 40,
+        )
+        GitHubWorkflowRun.objects.create(
+            project=self.project,
+            run_id=2,
+            workflow_name="Latest matching run",
+            status="completed",
+            conclusion="success",
+            started_at=now - timedelta(days=1),
+            head_sha="a" * 40,
+        )
+        GitHubWorkflowRun.objects.create(
+            project=self.project,
+            run_id=3,
+            workflow_name="Different SHA",
+            status="completed",
+            conclusion="cancelled",
+            started_at=now,
+            head_sha="c" * 40,
+        )
+        self.task_list_url = reverse(
+            "project-tasks", kwargs={"project_id": self.project.id}
+        )
+        self.task_detail_url = reverse("task-detail", kwargs={"pk": self.task.id})
+
+    def test_detail_includes_linked_records_and_latest_matching_ci(self):
+        self.client.force_authenticate(user=self.owner)
+        response = self.client.get(self.task_detail_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["linked_pull_requests"],
+            [
+                {
+                    "number": 42,
+                    "title": "Fix linked task",
+                    "state": "closed",
+                    "merged_at": response.data["linked_pull_requests"][0]["merged_at"],
+                    "ci_conclusion": "success",
+                }
+            ],
+        )
+        self.assertEqual(
+            response.data["linked_commits"],
+            [{"short_sha": "bbbbbbb", "headline": "Implement linked task"}],
+        )
+        self.assertEqual(response.data["linked_pull_request_count"], 1)
+        self.assertEqual(response.data["linked_commit_count"], 1)
+
+    def test_no_matching_ci_run_returns_null_and_read_roles_are_unchanged(self):
+        unmatched_task = Task.objects.create(
+            project=self.project, title="No CI task"
+        )
+        unmatched_pr = GitHubPullRequest.objects.create(
+            project=self.project,
+            number=43,
+            title="No matching run",
+            state="open",
+            created_at=timezone.now(),
+            head_sha="z" * 40,
+        )
+        TaskGitHubLink.objects.create(
+            task=unmatched_task, pull_request=unmatched_pr
+        )
+        missing_conclusion_task = Task.objects.create(
+            project=self.project, title="Missing conclusion task"
+        )
+        missing_conclusion_pr = GitHubPullRequest.objects.create(
+            project=self.project,
+            number=44,
+            title="Matching run without conclusion",
+            state="open",
+            created_at=timezone.now(),
+            head_sha="d" * 40,
+        )
+        TaskGitHubLink.objects.create(
+            task=missing_conclusion_task, pull_request=missing_conclusion_pr
+        )
+        GitHubWorkflowRun.objects.create(
+            project=self.project,
+            run_id=4,
+            workflow_name="No conclusion",
+            status="completed",
+            conclusion=None,
+            started_at=timezone.now(),
+            head_sha="d" * 40,
+        )
+
+        for user in (self.member, self.viewer):
+            with self.subTest(role=user.email):
+                self.client.force_authenticate(user=user)
+                self.assertEqual(
+                    self.client.get(self.task_list_url).status_code, 200
+                )
+                detail = self.client.get(
+                    reverse("task-detail", kwargs={"pk": unmatched_task.id})
+                )
+                self.assertEqual(detail.status_code, 200)
+                self.assertIsNone(
+                    detail.data["linked_pull_requests"][0]["ci_conclusion"]
+                )
+                missing_conclusion = self.client.get(
+                    reverse(
+                        "task-detail", kwargs={"pk": missing_conclusion_task.id}
+                    )
+                )
+                self.assertEqual(missing_conclusion.status_code, 200)
+                self.assertIsNone(
+                    missing_conclusion.data["linked_pull_requests"][0][
+                        "ci_conclusion"
+                    ]
+                )
+
+    def test_list_returns_counts_only_and_query_count_does_not_grow_per_task(self):
+        self.client.force_authenticate(user=self.owner)
+
+        def capture_list_query_count():
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.get(self.task_list_url)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("linked_pull_requests", response.data[0])
+            self.assertNotIn("linked_commits", response.data[0])
+            self.assertIn("linked_pull_request_count", response.data[0])
+            self.assertIn("linked_commit_count", response.data[0])
+            return len(queries), [query["sql"] for query in queries]
+
+        first_count, _ = capture_list_query_count()
+        for index in range(4):
+            task = Task.objects.create(
+                project=self.project, title=f"Additional task {index}"
+            )
+            commit = GitHubCommit.objects.create(
+                project=self.project,
+                sha=f"{index + 10:040d}",
+                message_headline="Additional commit",
+                committed_at=timezone.now(),
+            )
+            TaskGitHubLink.objects.create(task=task, commit=commit)
+        expanded_count, expanded_queries = capture_list_query_count()
+        self.assertEqual(
+            expanded_count,
+            first_count,
+            msg="\n".join(expanded_queries),
+        )

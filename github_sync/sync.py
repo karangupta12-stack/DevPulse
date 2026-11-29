@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+import logging
 import time
 from typing import Any
 import uuid
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.utils import DatabaseError
 from django.db.models import Q
 from django.utils import timezone
 
@@ -24,11 +27,13 @@ from .models import (
     GitHubPullRequest,
     GitHubWorkflowRun,
 )
+from .task_references import recompute_task_github_links
 
 SYNC_LOOKBACK_DAYS = 90
 SYNC_TIME_BUDGET_SECONDS = 60.0
 SYNC_LOCK_LEASE_SECONDS = 120
 COMMIT_BODY_MAX_LENGTH = 4000
+logger = logging.getLogger(__name__)
 
 
 class GitHubNotConnectedError(Exception):
@@ -199,6 +204,7 @@ def _persist_pull_requests(
         fields: dict[str, Any] = {
             "title": title,
             "head_branch": head_branch,
+            "head_sha": str(((item.get("head") or {}).get("sha") or ""))[:40] or None,
             "state": state,
             "created_at": created_at,
             "merged_at": merged_at,
@@ -253,6 +259,7 @@ def _persist_pull_requests(
                 [
                     "title",
                     "head_branch",
+                    "head_sha",
                     "state",
                     "created_at",
                     "merged_at",
@@ -291,6 +298,8 @@ def _persist_workflow_runs(
             "conclusion": conclusion,
             "started_at": started_at,
             "ended_at": ended_at,
+            "head_sha": str(item.get("head_sha") or "")[:40] or None,
+            "head_branch": str(item.get("head_branch") or "")[:255] or None,
         }
 
     if not parsed_by_run_id:
@@ -335,6 +344,8 @@ def _persist_workflow_runs(
                     "conclusion",
                     "started_at",
                     "ended_at",
+                    "head_sha",
+                    "head_branch",
                     "updated_at",
                 ],
             )
@@ -473,6 +484,19 @@ def sync_project_github(
         except GitHubClientError as exc:
             failed_resources += 1
             result.resource_errors["workflow_runs"] = str(exc)
+
+        try:
+            recompute_task_github_links(project)
+        except (DatabaseError, ValidationError):
+            logger.exception("Failed to recompute GitHub task links for project %s.", project.pk)
+            result.status = GitHubConnection.SyncStatus.FAILED
+            result.error = "Unable to update GitHub task references."
+            result.last_synced_at = connection.last_synced_at
+            GitHubConnection.objects.filter(pk=connection.pk).update(
+                last_sync_status=result.status,
+                last_sync_error=result.error,
+            )
+            return result
 
         has_partial_review_error = "pull_request_reviews" in result.resource_errors
         if failed_resources == 0 and not has_partial_review_error:

@@ -73,6 +73,10 @@ class TaskSerializer(serializers.ModelSerializer):
         required=False,
     )
     assignee_detail = TaskAssigneeSerializer(source="assignee", read_only=True)
+    linked_pull_request_count = serializers.SerializerMethodField()
+    linked_commit_count = serializers.SerializerMethodField()
+    linked_pull_requests = serializers.SerializerMethodField()
+    linked_commits = serializers.SerializerMethodField()
 
     class Meta:
         model = Task
@@ -86,6 +90,10 @@ class TaskSerializer(serializers.ModelSerializer):
             "priority",
             "assignee",
             "assignee_detail",
+            "linked_pull_request_count",
+            "linked_commit_count",
+            "linked_pull_requests",
+            "linked_commits",
             "due_date",
             "completed_at",
             "created_at",
@@ -100,6 +108,43 @@ class TaskSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def get_linked_pull_requests(self, obj):
+        links = obj.github_links.all()
+        return [
+            {
+                "number": link.pull_request.number,
+                "title": link.pull_request.title,
+                "state": link.pull_request.state,
+                "merged_at": link.pull_request.merged_at,
+                "ci_conclusion": getattr(link, "latest_ci_conclusion", None),
+            }
+            for link in links
+            if link.pull_request_id is not None
+        ]
+
+    def get_linked_commits(self, obj):
+        links = obj.github_links.all()
+        return [
+            {
+                "short_sha": link.commit.sha[:7],
+                "headline": link.commit.message_headline,
+            }
+            for link in links
+            if link.commit_id is not None
+        ]
+
+    def get_linked_pull_request_count(self, obj):
+        count = getattr(obj, "linked_pull_request_count", None)
+        if count is not None:
+            return count
+        return obj.github_links.filter(pull_request__isnull=False).count()
+
+    def get_linked_commit_count(self, obj):
+        count = getattr(obj, "linked_commit_count", None)
+        if count is not None:
+            return count
+        return obj.github_links.filter(commit__isnull=False).count()
 
     def _get_workspace(self):
         instance = getattr(self, "instance", None)
@@ -177,6 +222,15 @@ class TaskSerializer(serializers.ModelSerializer):
                 f"Invalid priority '{value}'. Allowed choices: {', '.join(Task.PriorityChoices.values)}"
             )
         return value
+
+
+class TaskListSerializer(TaskSerializer):
+    class Meta(TaskSerializer.Meta):
+        fields = [
+            field
+            for field in TaskSerializer.Meta.fields
+            if field not in ("linked_pull_requests", "linked_commits")
+        ]
 
 
 class WorkspaceMemberUserSerializer(serializers.ModelSerializer):

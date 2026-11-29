@@ -86,6 +86,7 @@ class GitHubPullRequest(BaseModel):
     merged_at = models.DateTimeField(null=True, blank=True)
     closed_at = models.DateTimeField(null=True, blank=True)
     first_review_at = models.DateTimeField(null=True, blank=True)
+    head_sha = models.CharField(max_length=40, null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at", "-number"]
@@ -120,6 +121,8 @@ class GitHubWorkflowRun(BaseModel):
     conclusion = models.CharField(max_length=50, null=True, blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
     ended_at = models.DateTimeField(null=True, blank=True)
+    head_sha = models.CharField(max_length=40, null=True, blank=True)
+    head_branch = models.CharField(max_length=255, null=True, blank=True)
 
     class Meta:
         ordering = ["-started_at", "-run_id"]
@@ -140,3 +143,45 @@ class GitHubWorkflowRun(BaseModel):
 
     def __str__(self):
         return f"{self.workflow_name or 'Workflow'} #{self.run_id}"
+
+
+class TaskGitHubLink(models.Model):
+    task = models.ForeignKey(
+        "workspaces.Task",
+        on_delete=models.CASCADE,
+        related_name="github_links",
+    )
+    commit = models.ForeignKey(
+        GitHubCommit,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="task_links",
+    )
+    pull_request = models.ForeignKey(
+        GitHubPullRequest,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="task_links",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(commit__isnull=False, pull_request__isnull=True)
+                    | models.Q(commit__isnull=True, pull_request__isnull=False)
+                ),
+                name="task_gh_link_exactly_one_target",
+            ),
+            models.UniqueConstraint(
+                fields=["task", "commit"],
+                name="task_gh_link_task_commit_uniq",
+            ),
+            models.UniqueConstraint(
+                fields=["task", "pull_request"],
+                name="task_gh_link_task_pr_uniq",
+            ),
+        ]
