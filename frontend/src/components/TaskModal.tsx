@@ -1,29 +1,126 @@
 import React, { useEffect, useState } from 'react';
-import { X, Loader2, AlertCircle } from 'lucide-react';
+import {
+  X,
+  Loader2,
+  AlertCircle,
+  GitCommitHorizontal,
+  GitPullRequest,
+} from 'lucide-react';
 import { getWorkspaceMembers } from '../api/members';
+import { getTask } from '../api/tasks';
 import type { WorkspaceMember } from '../types/membership';
 import type {
   Task,
+  TaskDetail,
   TaskStatus,
   TaskPriority,
   CreateTaskPayload,
 } from '../types/task';
-import { formatCompletedDate } from '../utils/taskDisplay';
+import { formatCompletedDate, formatTaskNumber } from '../utils/taskDisplay';
 
 interface TaskModalProps {
   isOpen: boolean;
   workspaceId: string;
   initialStatus?: TaskStatus;
   taskToEdit?: Task | null;
+  readOnly?: boolean;
   onClose: () => void;
   onSubmit: (data: CreateTaskPayload) => Promise<void>;
 }
+
+const formatLinkedDate = (value: string | null): string | null => {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString();
+};
+
+const GitHubLinksSection: React.FC<{
+  task: TaskDetail | null;
+  isLoading: boolean;
+  error: string | null;
+}> = ({ task, isLoading, error }) => (
+  <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+    <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-300">
+      GitHub
+    </h4>
+    {isLoading ? (
+      <div className="flex items-center gap-2 py-2 text-xs text-slate-400">
+        <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+        Loading GitHub links...
+      </div>
+    ) : error ? (
+      <p className="text-xs text-rose-400" role="alert">{error}</p>
+    ) : !task || (task.linked_pull_requests.length === 0 && task.linked_commits.length === 0) ? (
+      <p className="text-xs text-slate-500">No linked pull requests or commits.</p>
+    ) : (
+      <div className="space-y-4">
+        {task.linked_pull_requests.length > 0 && (
+          <div className="space-y-2">
+            <h5 className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
+              <GitPullRequest className="h-3.5 w-3.5" />
+              Pull requests
+            </h5>
+            {task.linked_pull_requests.map((pullRequest) => {
+              const state = pullRequest.merged_at
+                ? 'Merged'
+                : pullRequest.state.toLowerCase() === 'closed'
+                  ? 'Closed'
+                  : pullRequest.state.charAt(0).toUpperCase() +
+                    pullRequest.state.slice(1);
+              const mergedDate = formatLinkedDate(pullRequest.merged_at);
+              return (
+                <article
+                  key={pullRequest.number}
+                  className="rounded-lg border border-slate-800/80 bg-[#0c101c]/70 p-3"
+                >
+                  <p className="text-xs font-medium text-slate-100">
+                    <span className="mr-1.5 text-slate-500">#{pullRequest.number}</span>
+                    {pullRequest.title}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {state}
+                    {mergedDate && <span className="ml-2">Merged {mergedDate}</span>}
+                    {pullRequest.ci_conclusion && (
+                      <span className="ml-2">
+                        Latest CI: {pullRequest.ci_conclusion}
+                      </span>
+                    )}
+                  </p>
+                </article>
+              );
+            })}
+          </div>
+        )}
+        {task.linked_commits.length > 0 && (
+          <div className="space-y-2">
+            <h5 className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
+              <GitCommitHorizontal className="h-3.5 w-3.5" />
+              Commits
+            </h5>
+            {task.linked_commits.map((commit) => (
+              <article
+                key={`${commit.short_sha}-${commit.headline}`}
+                className="rounded-lg border border-slate-800/80 bg-[#0c101c]/70 p-3"
+              >
+                <p className="text-xs text-slate-100">{commit.headline}</p>
+                <code className="mt-1 block text-[10px] text-indigo-300">
+                  {commit.short_sha}
+                </code>
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+    )}
+  </section>
+);
 
 export const TaskModal: React.FC<TaskModalProps> = ({
   isOpen,
   workspaceId,
   initialStatus = 'TODO',
   taskToEdit,
+  readOnly = false,
   onClose,
   onSubmit,
 }) => {
@@ -42,9 +139,21 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   const [membersError, setMembersError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [githubTaskDetail, setGithubTaskDetail] = useState<{
+    id: string;
+    task: TaskDetail;
+  } | null>(null);
+  const [githubLoadingTaskId, setGithubLoadingTaskId] = useState<string | null>(
+    null
+  );
+  const [githubError, setGithubError] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
+  const taskId = taskToEdit?.id;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || readOnly) return;
 
     let isMounted = true;
     getWorkspaceMembers(workspaceId)
@@ -64,9 +173,49 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, workspaceId]);
+  }, [isOpen, readOnly, workspaceId]);
+
+  useEffect(() => {
+    if (!isOpen || !taskId) return;
+
+    let isMounted = true;
+    Promise.resolve()
+      .then(() => {
+        setGithubLoadingTaskId(taskId);
+        setGithubError(null);
+        return getTask(taskId);
+      })
+      .then((task) => {
+        if (isMounted) setGithubTaskDetail({ id: taskId, task });
+      })
+      .catch(() => {
+        if (isMounted) {
+          setGithubTaskDetail(null);
+          setGithubError({
+            id: taskId,
+            message: 'Unable to load GitHub links for this task.',
+          });
+        }
+      })
+      .finally(() => {
+        if (isMounted) setGithubLoadingTaskId(null);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen, taskId]);
 
   if (!isOpen) return null;
+  const currentTaskDetail =
+    githubTaskDetail && githubTaskDetail.id === taskToEdit?.id
+      ? githubTaskDetail.task
+      : null;
+  const currentGitHubError =
+    githubError && githubError.id === taskToEdit?.id
+      ? githubError.message
+      : null;
+  const isLoadingGitHub = githubLoadingTaskId === taskToEdit?.id;
   const formattedCompletedDate =
     taskToEdit?.status === 'DONE'
       ? formatCompletedDate(taskToEdit.completed_at)
@@ -104,6 +253,43 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     }
   };
 
+  if (readOnly && taskToEdit) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm animate-in fade-in duration-150">
+        <div className="relative max-h-[90vh] w-full max-w-lg space-y-5 overflow-y-auto rounded-2xl border border-slate-800 bg-[#111625] p-6 shadow-2xl">
+          <div className="flex items-start justify-between border-b border-slate-800/80 pb-4">
+            <div className="min-w-0">
+              <p className="text-xs font-mono text-slate-500">
+                {formatTaskNumber(taskToEdit.number)}
+              </p>
+              <h3 className="mt-1 text-base font-semibold text-white">
+                {taskToEdit.title}
+              </h3>
+              {taskToEdit.description && (
+                <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-400">
+                  {taskToEdit.description}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close task details"
+              className="ml-3 rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-800/50 hover:text-slate-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <GitHubLinksSection
+            task={currentTaskDetail}
+            isLoading={isLoadingGitHub}
+            error={currentGitHubError}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-150">
       <div className="w-full max-w-lg rounded-2xl bg-[#111625] border border-slate-800 shadow-2xl p-6 relative">
@@ -112,7 +298,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
             <div className="flex items-center gap-2">
               {taskToEdit && (
                 <span className="text-xs font-mono text-slate-500">
-                  #{taskToEdit.number}
+                  {formatTaskNumber(taskToEdit.number)}
                 </span>
               )}
               <h3 className="text-base font-semibold text-white">
@@ -273,6 +459,14 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               </p>
             )}
           </div>
+
+          {taskToEdit && (
+            <GitHubLinksSection
+              task={currentTaskDetail}
+              isLoading={isLoadingGitHub}
+              error={currentGitHubError}
+            />
+          )}
 
           <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-800/80 mt-5">
             <button

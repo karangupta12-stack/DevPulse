@@ -1,3 +1,5 @@
+export const formatTaskNumber = (number: number): string => `TASK-${number}`;
+
 export const formatCompletedDate = (completedAt: string | null): string | null => {
   if (!completedAt) return null;
 

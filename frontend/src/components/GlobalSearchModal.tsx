@@ -12,9 +12,11 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { searchProjectOS } from '../api/search';
+import { getTask } from '../api/tasks';
 import type { SearchResult, SearchResultType } from '../api/search';
 import * as projectApi from '../api/projects';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { formatTaskNumber } from '../utils/taskDisplay';
 
 const UUID =
   '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
@@ -60,6 +62,7 @@ export const GlobalSearchModal: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
+  const [taskNumbers, setTaskNumbers] = useState<Record<string, number>>({});
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [degraded, setDegraded] = useState(false);
@@ -78,6 +81,7 @@ export const GlobalSearchModal: React.FC = () => {
     setIsOpen(false);
     setQuery('');
     setResults([]);
+    setTaskNumbers({});
     setError('');
     setOpenError('');
     setDegraded(false);
@@ -130,12 +134,41 @@ export const GlobalSearchModal: React.FC = () => {
         .then((data) => {
           if (controller.signal.aborted) return;
           setResults(data.results);
+          setTaskNumbers({});
           setDegraded(data.degraded);
           setError('');
+          const taskResults = data.results
+            .filter((result) => result.type === 'task')
+            .map((result) => ({
+              result,
+              match: URL_PATTERNS.task.exec(result.url),
+            }))
+            .filter((entry) => entry.match !== null);
+          void Promise.all(
+            taskResults.map(async ({ result, match }) => {
+              if (!match) return null;
+              try {
+                const task = await getTask(match[3]);
+                return [result.id, task.number] as const;
+              } catch {
+                return null;
+              }
+            })
+          ).then((numberEntries) => {
+            if (controller.signal.aborted) return;
+            setTaskNumbers(
+              Object.fromEntries(
+                numberEntries.filter(
+                  (entry): entry is readonly [string, number] => entry !== null
+                )
+              )
+            );
+          });
         })
         .catch((requestError: unknown) => {
           if (controller.signal.aborted) return;
           setResults([]);
+          setTaskNumbers({});
           setDegraded(false);
           setError(friendlyError(requestError));
         })
@@ -278,6 +311,7 @@ export const GlobalSearchModal: React.FC = () => {
                   setActiveIndex(0);
                   if (!value.trim()) {
                     setResults([]);
+                    setTaskNumbers({});
                     setDegraded(false);
                     setIsLoading(false);
                   } else if (value.trim().length < 2) {
@@ -423,6 +457,12 @@ export const GlobalSearchModal: React.FC = () => {
                             </span>
                             <span className="min-w-0 flex-1">
                               <span className="block truncate text-xs font-semibold text-slate-100">
+                                {result.type === 'task' &&
+                                  taskNumbers[result.id] !== undefined && (
+                                    <span className="mr-1.5 font-mono text-indigo-300">
+                                      {formatTaskNumber(taskNumbers[result.id])}
+                                    </span>
+                                  )}
                                 {result.title}
                               </span>
                               {result.snippet && (

@@ -7,14 +7,17 @@ import {
   Trash2,
   Loader2,
   Clock,
+  Eye,
+  GitPullRequest,
 } from 'lucide-react';
 import type { Task, TaskPriority } from '../types/task';
-import { formatCompletedDate } from '../utils/taskDisplay';
+import { formatCompletedDate, formatTaskNumber } from '../utils/taskDisplay';
 
 interface TaskCardProps {
   task: Task;
   canManage: boolean;
   onEdit: (task: Task) => void;
+  onView: (task: Task) => void;
   onDelete: (task: Task) => Promise<void>;
   onDragStart?: (e: React.DragEvent, task: Task) => void;
 }
@@ -45,6 +48,7 @@ export const TaskCard: React.FC<TaskCardProps> = ({
   task,
   canManage,
   onEdit,
+  onView,
   onDelete,
   onDragStart,
 }) => {
@@ -52,6 +56,7 @@ export const TaskCard: React.FC<TaskCardProps> = ({
   const [isDeleting, setIsDeleting] = useState(false);
 
   const priorityInfo = priorityConfig[task.priority] || priorityConfig.MEDIUM;
+  const pullRequestCount = task.linked_pull_request_count ?? 0;
 
   const handleDelete = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -100,7 +105,7 @@ export const TaskCard: React.FC<TaskCardProps> = ({
       <div className="flex items-start justify-between gap-2 mb-1.5">
         <div className="flex items-center gap-1.5">
           <span className="text-[10px] font-mono text-slate-500">
-            #{task.number}
+            {formatTaskNumber(task.number)}
           </span>
           <span
             className={`px-2 py-0.5 text-[10px] font-medium rounded-md border ${priorityInfo.badgeClass}`}
@@ -109,6 +114,20 @@ export const TaskCard: React.FC<TaskCardProps> = ({
           </span>
         </div>
 
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            id={`task-view-btn-${task.id}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onView(task);
+            }}
+            className="rounded-md p-1 text-slate-500 transition-colors hover:bg-slate-800/60 hover:text-slate-300"
+            title="View task details"
+            aria-label={`View ${formatTaskNumber(task.number)} details`}
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </button>
         {canManage && <div className="relative">
           <button
             type="button"
@@ -157,6 +176,7 @@ export const TaskCard: React.FC<TaskCardProps> = ({
             </div>
           )}
         </div>}
+        </div>
       </div>
 
       <h5 className="text-xs font-semibold text-white leading-snug mb-1">
@@ -175,6 +195,28 @@ export const TaskCard: React.FC<TaskCardProps> = ({
           <span>Completed {formattedCompletedDate}</span>
         </div>
       )}
+
+      <div className="mb-2">
+        <span
+          title={
+            pullRequestCount > 0
+              ? `${pullRequestCount} linked pull request${pullRequestCount === 1 ? '' : 's'}`
+              : 'No linked pull requests'
+          }
+          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] ${
+            pullRequestCount > 0
+              ? 'border-indigo-500/20 bg-indigo-500/10 text-indigo-300'
+              : 'border-slate-800 bg-slate-900/50 text-slate-500'
+          }`}
+        >
+          <GitPullRequest className="h-3 w-3" />
+          <span>
+            {pullRequestCount > 0
+              ? `${pullRequestCount} PR${pullRequestCount === 1 ? '' : 's'} linked`
+              : 'No PRs'}
+          </span>
+        </span>
+      </div>
 
       <div className="pt-2 border-t border-slate-800/60 flex items-center justify-between text-[10px] text-slate-500">
         <div className="flex items-center gap-1.5">

@@ -88,6 +88,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
   const [error, setError] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+  const [isTaskModalReadOnly, setIsTaskModalReadOnly] = useState(false);
   const [taskToEdit, setTaskToEdit] = useState<Task | null>(null);
   const [modalInitialStatus, setModalInitialStatus] = useState<TaskStatus>('TODO');
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
@@ -180,14 +181,22 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
   };
 
   const openCreateModal = (status: TaskStatus = 'TODO') => {
+    setIsTaskModalReadOnly(false);
     setTaskToEdit(null);
     setModalInitialStatus(status);
     setIsModalOpen(true);
   };
 
   const openEditModal = (task: Task) => {
+    setIsTaskModalReadOnly(false);
     setTaskToEdit(task);
     setModalInitialStatus(task.status);
+    setIsModalOpen(true);
+  };
+
+  const openTaskDetails = (task: Task) => {
+    setIsTaskModalReadOnly(true);
+    setTaskToEdit(task);
     setIsModalOpen(true);
   };
 
@@ -426,6 +435,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
                         task={task}
                         canManage={canManageTasks}
                         onEdit={openEditModal}
+                        onView={openTaskDetails}
                         onDelete={handleDeleteTask}
                         onDragStart={() => setDraggedTaskId(task.id)}
                       />
@@ -441,15 +451,17 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
       )}
 
       {/* Task Create/Edit Modal */}
-      {canManageTasks && isModalOpen && (
+      {isModalOpen && (canManageTasks || isTaskModalReadOnly) && (
         <TaskModal
           isOpen={isModalOpen}
           workspaceId={project.workspace}
           initialStatus={modalInitialStatus}
           taskToEdit={taskToEdit}
+          readOnly={isTaskModalReadOnly}
           onClose={() => {
             setIsModalOpen(false);
             setTaskToEdit(null);
+            setIsTaskModalReadOnly(false);
           }}
           onSubmit={handleCreateOrUpdateTask}
         />

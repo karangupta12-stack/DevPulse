@@ -9,6 +9,19 @@ export interface TaskAssignee {
   avatar?: string;
 }
 
+export interface TaskLinkedPullRequest {
+  number: number;
+  title: string;
+  state: string;
+  merged_at: string | null;
+  ci_conclusion: string | null;
+}
+
+export interface TaskLinkedCommit {
+  short_sha: string;
+  headline: string;
+}
+
 export interface Task {
   id: string;
   project: string;
@@ -19,10 +32,17 @@ export interface Task {
   priority: TaskPriority;
   assignee?: string | null;
   assignee_detail?: TaskAssignee | null;
+  linked_pull_request_count?: number;
+  linked_commit_count?: number;
   due_date?: string | null;
   completed_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface TaskDetail extends Task {
+  linked_pull_requests: TaskLinkedPullRequest[];
+  linked_commits: TaskLinkedCommit[];
 }
 
 export interface CreateTaskPayload {

@@ -1,6 +1,7 @@
 import { apiClient } from './axios';
 import type {
   Task,
+  TaskDetail,
   CreateTaskPayload,
   UpdateTaskPayload,
 } from '../types/task';
@@ -23,8 +24,8 @@ export const createTask = async (
   return response.data;
 };
 
-export const getTask = async (id: string): Promise<Task> => {
-  const response = await apiClient.get<Task>(`/api/tasks/${id}/`);
+export const getTask = async (id: string): Promise<TaskDetail> => {
+  const response = await apiClient.get<TaskDetail>(`/api/tasks/${id}/`);
   return response.data;
 };
 
