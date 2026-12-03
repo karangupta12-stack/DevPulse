@@ -109,14 +109,14 @@ export const Register: React.FC = () => {
         <div className="w-10 h-10 rounded-xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 shadow-lg shadow-indigo-500/10">
           <Command className="w-5 h-5" />
         </div>
-        <span className="text-xl font-bold tracking-tight text-white">ProjectOS</span>
+        <span className="text-xl font-bold tracking-tight text-white">DevPulse</span>
       </div>
 
       {/* Card Container */}
       <div className="w-full max-w-md bg-[#111625] border border-slate-800/80 rounded-2xl p-8 shadow-2xl shadow-black/60">
         <div className="mb-6 text-center">
           <h1 className="text-2xl font-semibold tracking-tight text-white">Create an account</h1>
-          <p className="text-sm text-slate-400 mt-1.5">Start building and collaborating with ProjectOS</p>
+          <p className="text-sm text-slate-400 mt-1.5">Start building and collaborating with DevPulse</p>
         </div>
 
         {apiError && (

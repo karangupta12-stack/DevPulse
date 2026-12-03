@@ -71,7 +71,7 @@ export const Login: React.FC = () => {
         <div className="w-10 h-10 rounded-xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 shadow-lg shadow-indigo-500/10">
           <Command className="w-5 h-5" />
         </div>
-        <span className="text-xl font-bold tracking-tight text-white">ProjectOS</span>
+        <span className="text-xl font-bold tracking-tight text-white">DevPulse</span>
       </div>
 
       {/* Card Container */}
@@ -165,7 +165,7 @@ export const Login: React.FC = () => {
               <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
             ) : (
               <>
-                <span>Sign in to ProjectOS</span>
+                <span>Sign in to DevPulse</span>
                 <ArrowRight className="w-4 h-4" />
               </>
             )}

@@ -84,7 +84,7 @@ export const AppLayout: React.FC = () => {
             </div>
             <div className="flex flex-col">
               <span className="text-sm font-semibold text-white tracking-tight">
-                ProjectOS
+                DevPulse
               </span>
               <span className="text-[10px] text-slate-400 font-mono truncate max-w-[140px]">
                 {currentWorkspace ? currentWorkspace.slug : 'WORKSPACE'}
@@ -151,7 +151,7 @@ export const AppLayout: React.FC = () => {
                 to="/dashboard"
                 className="hover:text-slate-200 transition-colors"
               >
-                ProjectOS
+                DevPulse
               </Link>
               <ChevronRight className="w-3.5 h-3.5 text-slate-600" />
               <span className="text-slate-300 font-medium">

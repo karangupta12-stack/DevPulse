@@ -416,7 +416,7 @@ export const DocumentEditor: React.FC<DocumentEditorProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => insertTextAtCursor('```\n', '\n```', 'console.log("Hello, ProjectOS!");')}
+            onClick={() => insertTextAtCursor('```\n', '\n```', 'console.log("Hello, DevPulse!");')}
             className="p-1.5 rounded-lg hover:bg-slate-800 hover:text-white transition-colors cursor-pointer text-[10px] font-mono"
             title="Code Block"
           >

@@ -272,7 +272,7 @@ export const GlobalSearchModal: React.FC = () => {
         ref={triggerRef}
         type="button"
         id="global-search-trigger"
-        aria-label="Search ProjectOS"
+        aria-label="Search DevPulse"
         aria-expanded={isOpen}
         onClick={() => {
           setIsOpen(true);
@@ -405,7 +405,7 @@ export const GlobalSearchModal: React.FC = () => {
                 </div>
               ) : !query.trim() ? (
                 <div className="px-6 py-10 text-center">
-                  <p className="text-sm font-medium text-slate-300">Search ProjectOS</p>
+                  <p className="text-sm font-medium text-slate-300">Search DevPulse</p>
                   <p className="mt-1 text-xs text-slate-500">
                     {searchAllWorkspaces
                       ? 'Start typing to search all your workspaces.'
