@@ -29,6 +29,7 @@ import * as githubApi from '../api/github';
 interface GitHubInsightsProps {
   project: Project;
   role: WorkspaceRole | null;
+  onSyncSuccess: () => void;
 }
 
 type PullRequestState = 'open' | 'closed';
@@ -99,6 +100,7 @@ const SectionHeading: React.FC<{
 export const GitHubInsights: React.FC<GitHubInsightsProps> = ({
   project,
   role,
+  onSyncSuccess,
 }) => {
   const canManage =
     role === 'OWNER' || role === 'ADMIN';
@@ -242,6 +244,7 @@ export const GitHubInsights: React.FC<GitHubInsightsProps> = ({
       setConnection(result);
       setOwner(result.connected ? result.owner : owner.trim());
       setRepo(result.connected ? result.repo : repo.trim());
+      onSyncSuccess();
       setRefreshKey((current) => current + 1);
     } catch (error: unknown) {
       setFormError(getConnectionError(error));
@@ -260,6 +263,7 @@ export const GitHubInsights: React.FC<GitHubInsightsProps> = ({
     setSyncMessage(null);
     try {
       await githubApi.disconnectGitHub(project.id);
+      onSyncSuccess();
       setConnection({ connected: false });
       setOwner('');
       setRepo('');
@@ -284,6 +288,7 @@ export const GitHubInsights: React.FC<GitHubInsightsProps> = ({
       const result = await githubApi.syncGitHub(project.id);
       if (result.status === 'SUCCESS') {
         setSyncMessage('Sync completed successfully.');
+        onSyncSuccess();
       } else if (result.status === 'PARTIAL') {
         setSyncMessage(
           'Sync completed with some unavailable data. GitHub rate limits may apply.'

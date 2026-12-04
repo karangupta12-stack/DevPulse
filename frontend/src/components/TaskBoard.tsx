@@ -30,6 +30,7 @@ import { ProjectDocs } from './ProjectDocs';
 import { ApiWorkspace } from './ApiWorkspace';
 import { ProjectFileStorage } from './ProjectFileStorage';
 import { GitHubInsights } from './GitHubInsights';
+import { EngineeringHealth } from './EngineeringHealth';
 
 interface TaskBoardProps {
   project: Project;
@@ -84,6 +85,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
     'tasks' | 'docs' | 'api' | 'files' | 'insights'
   >(initialTab ?? 'tasks');
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [healthRefresh, setHealthRefresh] = useState(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -330,7 +332,10 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
       ) : activeTab === 'files' ? (
         <ProjectFileStorage project={project} role={currentWorkspaceRole} />
       ) : activeTab === 'insights' ? (
-        <GitHubInsights project={project} role={currentWorkspaceRole} />
+        <>
+          <EngineeringHealth key={`${project.id}:${healthRefresh}`} projectId={project.id} role={currentWorkspaceRole} tasks={tasks.filter((task) => task.project === project.id)} onOpenTask={openTaskDetails} refreshKey={healthRefresh} />
+          <GitHubInsights key={project.id} project={project} role={currentWorkspaceRole} onSyncSuccess={() => setHealthRefresh((value) => value + 1)} />
+        </>
       ) : (
         <>
           {/* Global Board Error */}
