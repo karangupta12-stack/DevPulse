@@ -21,6 +21,7 @@ class GitHubConnection(BaseModel):
     encrypted_token = models.TextField(blank=True, default="")
     token_last4 = models.CharField(max_length=4, blank=True, default="")
     last_synced_at = models.DateTimeField(null=True, blank=True)
+    last_successful_synced_at = models.DateTimeField(null=True, blank=True)
     last_sync_status = models.CharField(
         max_length=20,
         choices=SyncStatus.choices,
@@ -86,6 +87,8 @@ class GitHubPullRequest(BaseModel):
     merged_at = models.DateTimeField(null=True, blank=True)
     closed_at = models.DateTimeField(null=True, blank=True)
     first_review_at = models.DateTimeField(null=True, blank=True)
+    review_checked_at = models.DateTimeField(null=True, blank=True)
+    provider_updated_at = models.DateTimeField(null=True, blank=True)
     head_sha = models.CharField(max_length=40, null=True, blank=True)
 
     class Meta:
@@ -185,3 +188,42 @@ class TaskGitHubLink(models.Model):
                 name="task_gh_link_task_pr_uniq",
             ),
         ]
+
+
+class HealthSnapshot(BaseModel):
+    project = models.ForeignKey("workspaces.Project", on_delete=models.CASCADE, related_name="health_snapshots")
+    score = models.FloatField(null=True, blank=True)
+    breakdown = models.JSONField(default=dict)
+    reasons = models.JSONField(default=dict)
+    computed_at = models.DateTimeField()
+    data_synced_at = models.DateTimeField(null=True, blank=True)
+    hour_bucket = models.DateTimeField()
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["project", "hour_bucket"], name="health_project_hour_uniq")]
+        indexes = [models.Index(fields=["project", "-computed_at"], name="health_project_time_idx")]
+
+
+class EngineeringAlert(BaseModel):
+    class Type(models.TextChoices):
+        PR_REVIEW_DELAY = "PR_REVIEW_DELAY"
+        CI_FAILURE_RATE = "CI_FAILURE_RATE"
+        INACTIVITY = "INACTIVITY"
+        TASK_DEADLINE = "TASK_DEADLINE"
+    class Severity(models.TextChoices):
+        MEDIUM = "MEDIUM"
+        HIGH = "HIGH"
+    class Status(models.TextChoices):
+        OPEN = "OPEN"
+        RESOLVED = "RESOLVED"
+    project = models.ForeignKey("workspaces.Project", on_delete=models.CASCADE, related_name="engineering_alerts")
+    type = models.CharField(max_length=32, choices=Type.choices)
+    severity = models.CharField(max_length=8, choices=Severity.choices)
+    fingerprint = models.CharField(max_length=96)
+    message = models.CharField(max_length=255)
+    metadata = models.JSONField(default=dict)
+    first_seen = models.DateTimeField()
+    last_seen = models.DateTimeField()
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.OPEN)
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["project", "fingerprint"], condition=models.Q(status="OPEN"), name="alert_project_open_fingerprint_uniq")]
+        indexes = [models.Index(fields=["project", "status", "-first_seen"], name="alert_project_open_idx")]

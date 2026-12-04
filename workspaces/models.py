@@ -62,6 +62,7 @@ class Project(BaseModel):
     name = models.CharField(max_length=100)
     description = models.TextField(blank=True, default="")
     last_task_number = models.PositiveIntegerField(default=0)
+    health_last_attempt_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]

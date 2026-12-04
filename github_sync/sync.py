@@ -12,6 +12,7 @@ from django.db import transaction
 from django.db.utils import DatabaseError
 from django.db.models import Q
 from django.utils import timezone
+from workspaces.models import Project
 
 from .client import (
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
@@ -110,8 +111,9 @@ def _persist_commits(project, raw_commits: list[dict[str, Any]]) -> ResourceSync
         committed_at = (
             parse_github_datetime(author_meta.get("date"))
             or parse_github_datetime(committer_meta.get("date"))
-            or timezone.now()
         )
+        if committed_at is None:
+            continue
         parsed_by_sha[sha] = {
             "author_login": author_login,
             "author_name": author_name,
@@ -195,7 +197,9 @@ def _persist_pull_requests(
         if not isinstance(number, int) or number < 1:
             continue
         state = str(item.get("state") or "open")[:20]
-        created_at = parse_github_datetime(item.get("created_at")) or timezone.now()
+        created_at = parse_github_datetime(item.get("created_at"))
+        if created_at is None:
+            continue
         merged_at = parse_github_datetime(item.get("merged_at"))
         closed_at = parse_github_datetime(item.get("closed_at"))
         head_branch = str(((item.get("head") or {}).get("ref") or ""))[:255]
@@ -209,12 +213,16 @@ def _persist_pull_requests(
             "created_at": created_at,
             "merged_at": merged_at,
             "closed_at": closed_at,
+            "provider_updated_at": parse_github_datetime(item.get("updated_at")),
         }
         if state != "open":
-            # Non-open PRs keep first_review_at as null ("unknown").
+            # Closed PRs are not review-fetched; an existing confirmed first review is retained below.
             fields["first_review_at"] = None
         elif number in review_dates_by_number:
             fields["first_review_at"] = review_dates_by_number[number]
+            fields["review_checked_at"] = timezone.now()
+        else:
+            fields["review_checked_at"] = None
 
         parsed_by_number[number] = fields
 
@@ -242,6 +250,14 @@ def _persist_pull_requests(
                     GitHubPullRequest(project=project, number=number, **create_fields)
                 )
             else:
+                if fields["state"] != "open" and existing.first_review_at is not None:
+                    fields["first_review_at"] = existing.first_review_at
+                    fields["review_checked_at"] = existing.review_checked_at
+                if ("review_checked_at" in fields and existing.review_checked_at is not None
+                        and existing.first_review_at == fields.get("first_review_at")
+                        and (fields.get("first_review_at") is not None
+                             or existing.review_checked_at >= fields["created_at"] + timedelta(hours=72))):
+                    fields["review_checked_at"] = existing.review_checked_at
                 changed = False
                 for key, value in fields.items():
                     if getattr(existing, key) != value:
@@ -265,6 +281,8 @@ def _persist_pull_requests(
                     "merged_at",
                     "closed_at",
                     "first_review_at",
+                    "review_checked_at",
+                    "provider_updated_at",
                     "updated_at",
                 ],
             )
@@ -367,7 +385,8 @@ def sync_project_github(
     Fetching PR reviews requires 1 API request per open PR. To keep sync latency
     and rate-limit consumption bounded, review lookups are restricted to open
     PRs ordered oldest-created first and capped at OPEN_PR_REVIEWS_CAP (30).
-    Non-open PRs leave first_review_at as null ("unknown").
+    Non-open PRs are not review-fetched. Previously confirmed reviews are retained;
+    otherwise first_review_at remains null ("unknown").
     """
     connection = GitHubConnection.objects.filter(project=project).first()
     if connection is None or not connection.encrypted_token:
@@ -377,15 +396,17 @@ def sync_project_github(
     lease_until = now + timedelta(seconds=SYNC_LOCK_LEASE_SECONDS)
     lock_token = uuid.uuid4()
 
-    acquired = (
-        GitHubConnection.objects.filter(pk=connection.pk)
-        .filter(Q(sync_lock_until__isnull=True) | Q(sync_lock_until__lte=now))
-        .update(
-            sync_lock_until=lease_until,
-            sync_lock_token=lock_token,
-            last_sync_status=GitHubConnection.SyncStatus.RUNNING,
+    with transaction.atomic():
+        Project.objects.select_for_update().get(pk=project.pk)
+        connection = GitHubConnection.objects.filter(pk=connection.pk).first()
+        if connection is None or not connection.encrypted_token:
+            raise GitHubNotConnectedError("GitHub repository is not connected for this project.")
+        acquired = (
+            GitHubConnection.objects.filter(pk=connection.pk)
+            .filter(Q(sync_lock_until__isnull=True) | Q(sync_lock_until__lte=now))
+            .update(sync_lock_until=lease_until, sync_lock_token=lock_token,
+                    last_sync_status=GitHubConnection.SyncStatus.RUNNING)
         )
-    )
     if acquired == 0:
         raise SyncAlreadyRunningError(
             "A GitHub sync is already in progress for this project."
@@ -519,11 +540,11 @@ def sync_project_github(
             synced_at = connection.last_synced_at
             result.last_synced_at = synced_at
 
-        GitHubConnection.objects.filter(pk=connection.pk).update(
-            last_sync_status=result.status,
-            last_sync_error=result.error,
-            last_synced_at=synced_at,
-        )
+        update_fields = {"last_sync_status": result.status,
+                         "last_sync_error": result.error, "last_synced_at": synced_at}
+        if result.status == GitHubConnection.SyncStatus.SUCCESS:
+            update_fields["last_successful_synced_at"] = synced_at
+        GitHubConnection.objects.filter(pk=connection.pk).update(**update_fields)
         return result
     finally:
         # Release lock only if our lock_token is still the active holder.
@@ -534,3 +555,9 @@ def sync_project_github(
             sync_lock_until=None,
             sync_lock_token=None,
         )
+        if result.status == GitHubConnection.SyncStatus.SUCCESS:
+            try:
+                from .health_service import recompute
+                recompute(project.pk, bypass_cooldown=True)
+            except Exception:
+                logger.error("Health recompute failed after successful sync for project %s.", project.pk)

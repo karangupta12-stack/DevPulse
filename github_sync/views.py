@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.utils import timezone
 from django.http import Http404
 from rest_framework import generics, permissions, status
 from rest_framework.exceptions import PermissionDenied
@@ -39,6 +40,7 @@ from .sync import (
     SyncAlreadyRunningError,
     sync_project_github,
 )
+from .health_service import clear_repository_health
 
 
 class GitHubPagination(PageNumberPagination):
@@ -120,6 +122,7 @@ class GitHubConnectionView(APIView):
         last4 = get_token_last4(token)
         created = False
         with transaction.atomic():
+            Project.objects.select_for_update().get(pk=project.pk)
             existing = (
                 GitHubConnection.objects.select_for_update()
                 .filter(project=project)
@@ -135,12 +138,16 @@ class GitHubConnectionView(APIView):
                 )
                 created = True
             else:
+                if existing.sync_lock_until and existing.sync_lock_until > timezone.now():
+                    return Response({"detail": "GitHub sync is in progress."}, status=status.HTTP_409_CONFLICT)
                 repo_changed = existing.owner != owner or existing.repo != repo
                 if repo_changed:
+                    clear_repository_health(project.pk)
                     GitHubCommit.objects.filter(project=project).delete()
                     GitHubPullRequest.objects.filter(project=project).delete()
                     GitHubWorkflowRun.objects.filter(project=project).delete()
                     existing.last_synced_at = None
+                    existing.last_successful_synced_at = None
                     existing.last_sync_status = GitHubConnection.SyncStatus.NEVER
                     existing.last_sync_error = ""
                 existing.owner = owner
@@ -161,6 +168,11 @@ class GitHubConnectionView(APIView):
             project_id, request.user, require_admin=True
         )
         with transaction.atomic():
+            Project.objects.select_for_update().get(pk=project.pk)
+            existing = GitHubConnection.objects.filter(project=project).first()
+            if existing and existing.sync_lock_until and existing.sync_lock_until > timezone.now():
+                return Response({"detail": "GitHub sync is in progress."}, status=status.HTTP_409_CONFLICT)
+            clear_repository_health(project.pk)
             GitHubCommit.objects.filter(project=project).delete()
             GitHubPullRequest.objects.filter(project=project).delete()
             GitHubWorkflowRun.objects.filter(project=project).delete()
