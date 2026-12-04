@@ -204,6 +204,7 @@ CORS_ALLOWED_ORIGINS: list[str] = list(
         "http://127.0.0.1:5173",
     ]
 )
+CORS_EXPOSE_HEADERS = ["Retry-After"]
 
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators

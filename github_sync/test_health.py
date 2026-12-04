@@ -105,6 +105,14 @@ class HealthPersistenceTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(self.owner)
 
+    @override_settings(CORS_ALLOWED_ORIGINS=["http://localhost:5173"])
+    def test_health_throttle_exposes_retry_after_to_allowed_origin(self):
+        with patch("github_sync.health_views.HealthReadThrottle.allow_request", return_value=False), patch("github_sync.health_views.HealthReadThrottle.wait", return_value=30):
+            response = self.client.get(f"/api/projects/{self.project.pk}/health/", HTTP_ORIGIN="http://localhost:5173")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response["Retry-After"], "30")
+        self.assertIn("retry-after", response["Access-Control-Expose-Headers"].lower())
+
     def test_get_recompute_failure_is_sanitized(self):
         path = f"/api/projects/{self.project.pk}/health/"
         with patch("github_sync.health_views.recompute", side_effect=ValueError("secret")):
