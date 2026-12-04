@@ -142,6 +142,9 @@ npm run build
 
 ## In Progress / Roadmap
 
-**Next milestone — Phase 4 Step 5: Historical Health Trends & Guided Next-Step Recommendations.** Historical trend tracking and rule-based, guided next-step recommendations are in development and are not yet presented as completed features.
+- **Phase 4 Step 5 (In Development):** Historical health trend tracking and deterministic, guided next-step recommendations.
+- **Upcoming:** Workspace audit logs and production cloud deployment (Dockerized backend, managed PostgreSQL, and Redis) — **live hosted demo coming soon**.
 
-Audit logs and production deployment polish are planned. DevPulse is currently a portfolio project intended for local development and demonstration.
+## License
+
+This project is licensed under the MIT License — see the `LICENSE` file for details.
