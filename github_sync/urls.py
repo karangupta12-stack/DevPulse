@@ -1,5 +1,5 @@
 from django.urls import path
-from .health_views import HealthView, HealthRecomputeView, AlertListView
+from .health_views import HealthView, HealthRecomputeView, AlertListView, TrendsView, RecommendationsView
 
 from .views import (
     GitHubCommitListView,
@@ -10,6 +10,8 @@ from .views import (
 )
 
 urlpatterns = [
+    path("projects/<uuid:project_id>/trends/", TrendsView.as_view(), name="project-trends"),
+    path("projects/<uuid:project_id>/recommendations/", RecommendationsView.as_view(), name="project-recommendations"),
     path("projects/<uuid:project_id>/health/", HealthView.as_view(), name="project-health"),
     path("projects/<uuid:project_id>/health/recompute/", HealthRecomputeView.as_view(), name="project-health-recompute"),
     path("projects/<uuid:project_id>/alerts/", AlertListView.as_view(), name="project-alerts"),

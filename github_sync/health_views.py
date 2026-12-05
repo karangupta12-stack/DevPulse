@@ -64,6 +64,23 @@ def snapshot_response(project_id, *, state=None):
             "recompute_status": state or "cached"}
 
 
+def refresh_snapshot(project_id, *, skip_fresh=False, now=None):
+    if skip_fresh:
+        snapshot = latest_snapshot(project_id)
+        if snapshot and freshness(snapshot, None, now or timezone.now())["snapshot_fresh"]:
+            return "fresh", False
+    try:
+        _, state = recompute(project_id, only_if_stale=True)
+        return state, False
+    except HealthBusy:
+        return "sync_busy", False
+    except HealthThrottled:
+        return "cooldown", False
+    except Exception as exc:
+        logger.error("Health recompute failed for project %s: %s", project_id, type(exc).__name__)
+        return "unavailable", latest_snapshot(project_id) is None
+
+
 class HealthView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -74,18 +91,9 @@ class HealthView(APIView):
             return throttled(throttle, "Read rate limit exceeded.")
         if request.query_params:
             return Response({"detail": "Unsupported query parameter."}, status=400)
-        state = "cached"
-        try:
-            _, state = recompute(project.pk, only_if_stale=True)
-        except HealthBusy:
-            state = "sync_busy"
-        except HealthThrottled:
-            state = "cooldown"
-        except Exception as exc:
-            logger.error("Health recompute failed for project %s: %s", project.pk, type(exc).__name__)
-            state = "unavailable"
-            if latest_snapshot(project.pk) is None:
-                return Response({"detail": "Health data unavailable."}, status=503)
+        state, failed = refresh_snapshot(project.pk)
+        if failed:
+            return Response({"detail": "Health data unavailable."}, status=503)
         return Response(snapshot_response(project.pk, state=state))
 
 
@@ -137,3 +145,37 @@ class AlertListView(APIView):
         return Response({"count": count, "page": page, "page_size": size, "results": rows,
                          "freshness": freshness(snapshot, conn, timezone.now()),
                          "detector_availability": snapshot.reasons.get("detector_availability", {}) if snapshot else {}})
+
+
+class IntelligenceReadView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    service = None
+
+    def get(self, request, project_id):
+        project = _authorized_project(project_id, request.user)
+        throttle = HealthReadThrottle()
+        if not throttle.allow_request(request, self):
+            return throttled(throttle, "Read rate limit exceeded.")
+        if request.query_params:
+            return Response({"detail": "Unsupported query parameter."}, status=400)
+        result = self.service(project.pk, timezone.now())
+        return result if isinstance(result, Response) else Response(result)
+
+
+class TrendsView(IntelligenceReadView):
+    @staticmethod
+    def service(project_id, now):
+        from .trends import weekly_trends
+        return weekly_trends(project_id, now)
+
+
+class RecommendationsView(IntelligenceReadView):
+    @staticmethod
+    def service(project_id, now):
+        from .recommendations import recommendations
+        state, failed = refresh_snapshot(project_id, skip_fresh=True, now=now)
+        if failed:
+            return Response({"detail": "Health data unavailable."}, status=503)
+        result = recommendations(project_id, now)
+        result["recompute_status"] = state
+        return result
