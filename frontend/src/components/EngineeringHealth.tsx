@@ -44,6 +44,7 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, onAccess
   const [healthError, setHealthError] = useState('');
   const [alertsError, setAlertsError] = useState('');
   const [manualBusy, setManualBusy] = useState(false);
+  const [recalculateForbidden, setRecalculateForbidden] = useState(false);
   const [page, setPage] = useState(1);
   const [remaining, setRemaining] = useState(() => Math.max(0, Math.ceil(((cooldowns.get(projectId) ?? 0) - Date.now()) / 1000)));
   const healthRequest = useRef<AbortController | null>(null);
@@ -133,7 +134,7 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, onAccess
   }, [projectId, cooldownActive]);
 
   const recalculate = async () => {
-    if (submitting.current || remaining > 0) return;
+    if (submitting.current || remaining > 0 || recalculateForbidden) return;
     submitting.current = true;
     setManualBusy(true);
     setHealthError('');
@@ -149,7 +150,8 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, onAccess
     } catch (error: unknown) {
       if (controller.signal.aborted) return;
       const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-      if (status === 401 || status === 403 || status === 404) denyAccess();
+      if (status === 403) setRecalculateForbidden(true);
+      else if (status === 401 || status === 404) denyAccess();
       else if (status === 429) {
         const wait = axios.isAxiosError(error) ? retryDelay(error.response?.headers?.['retry-after']) : 60;
         cooldowns.set(projectId, Date.now() + wait * 1000);
@@ -183,9 +185,10 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, onAccess
             <p className="mt-1 text-xs text-slate-400">Based on {available} of 5 signals{health.insufficient_data ? ' · Insufficient data' : ''}</p>
           </>}
         </div>
-        {(role === 'OWNER' || role === 'ADMIN') && <button type="button" className={button} disabled={manualBusy || remaining > 0} onClick={() => void recalculate()}>{manualBusy ? 'Recalculating…' : 'Recalculate'}</button>}
+        {(role === 'OWNER' || role === 'ADMIN') && !recalculateForbidden && <button type="button" className={button} disabled={manualBusy || remaining > 0} onClick={() => void recalculate()}>{manualBusy ? 'Recalculating…' : 'Recalculate'}</button>}
       </div>
       {remaining > 0 && <p className="mt-2 text-xs text-amber-300">Try again in {remaining} seconds.</p>}
+      {recalculateForbidden && <p role="status" className="mt-2 text-sm text-amber-300">You do not have permission to recalculate health</p>}
       {healthError && <p role="status" className="mt-2 text-sm text-amber-300">{healthError}{health && ' Showing the last available health data.'}</p>}
       {health && <>
         {health.recompute_status === 'unavailable' && <p className="mt-2 text-sm text-amber-300">Showing the last available health calculation. Recalculation is temporarily unavailable.</p>}
