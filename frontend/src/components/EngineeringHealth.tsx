@@ -5,6 +5,7 @@ import type { AlertPage, Health } from '../api/health';
 import type { Task } from '../types/task';
 import type { WorkspaceRole } from '../types/membership';
 import { formatTaskNumber } from '../utils/taskDisplay';
+import { EngineeringTrends } from './EngineeringTrends';
 
 const cooldowns = new Map<string, number>();
 const names: Record<string, string> = { task_velocity: 'Task velocity', pr_health: 'PR health', ci_stability: 'CI stability', deploy_frequency: 'Deploy frequency', documentation_coverage: 'Documentation coverage' };
@@ -48,6 +49,8 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
   const alertRequest = useRef<AbortController | null>(null);
   const manualRequest = useRef<AbortController | null>(null);
   const submitting = useRef(false);
+  const insightsSettled = useRef(false);
+  const [insightsGeneration, setInsightsGeneration] = useState(0);
 
   const loadHealth = useCallback(async () => {
     healthRequest.current?.abort();
@@ -61,7 +64,11 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
     } catch {
       if (!controller.signal.aborted) setHealthError('Health data is temporarily unavailable.');
     } finally {
-      if (!controller.signal.aborted) setHealthLoading(false);
+      if (!controller.signal.aborted) {
+        setHealthLoading(false);
+        insightsSettled.current = true;
+        setInsightsGeneration((value) => value + 1);
+      }
     }
   }, [projectId]);
 
@@ -110,7 +117,7 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
     try {
       healthRequest.current?.abort();
       const result = await recomputeHealth(projectId, controller.signal);
-      if (!controller.signal.aborted) { setHealth(result); setHealthLoading(false); void loadAlerts(1); }
+      if (!controller.signal.aborted) { setHealth(result); setHealthLoading(false); void loadAlerts(1); insightsSettled.current = true; setInsightsGeneration((value) => value + 1); }
     } catch (error: unknown) {
       if (controller.signal.aborted) return;
       const status = axios.isAxiosError(error) ? error.response?.status : undefined;
@@ -122,7 +129,10 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
       } else if (status === 409) setHealthError('GitHub sync is running. Try again after it finishes.');
       else setHealthError('Health data is temporarily unavailable.');
     } finally {
-      if (!controller.signal.aborted) { submitting.current = false; setManualBusy(false); setHealthLoading(false); }
+      if (!controller.signal.aborted) {
+        submitting.current = false; setManualBusy(false); setHealthLoading(false);
+        if (!insightsSettled.current) { insightsSettled.current = true; setInsightsGeneration((value) => value + 1); }
+      }
     }
   };
 
@@ -188,5 +198,6 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
         <button type="button" className={button} disabled={alertsLoading || page * alerts.page_size >= alerts.count} onClick={() => void loadAlerts(page + 1)}>Next</button>
       </div>}
     </section>
+    <EngineeringTrends projectId={projectId} generation={insightsGeneration} tasks={tasks} onOpenTask={onOpenTask} />
   </div>;
 }

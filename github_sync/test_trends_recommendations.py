@@ -12,6 +12,7 @@ from workspaces.models import Workspace, Project, Task, WorkspaceMembership
 from notifications.models import Notification
 from .models import GitHubConnection, GitHubWorkflowRun, GitHubPullRequest, HealthSnapshot, EngineeringAlert, TaskGitHubLink
 from .recommendations import evaluate_recommendations, recommendations
+from .health_service import recompute
 from .trends import weekly_trends
 
 NOW = datetime(2026, 1, 7, 12, tzinfo=timezone.utc)
@@ -23,6 +24,30 @@ class TrendRecommendationTests(TestCase):
         self.project = Project.objects.create(name="p", workspace=Workspace.objects.create(name="w", owner=self.user))
         self.client = APIClient()
         self.client.force_authenticate(self.user)
+
+    def test_recompute_preserves_ci_alert_and_reports_unavailable_detector(self):
+        now = django_timezone.now()
+        first = now - timedelta(minutes=2)
+        GitHubConnection.objects.create(project=self.project, owner="a", repo="b",
+            last_sync_status="SUCCESS", last_successful_synced_at=first)
+        for number in range(3):
+            GitHubWorkflowRun.objects.create(project=self.project, run_id=number, status="completed",
+                conclusion="failure", ended_at=first-timedelta(minutes=1))
+        recompute(self.project.pk, now=first)
+        alert = EngineeringAlert.objects.get(project=self.project, type="CI_FAILURE_RATE", status="OPEN")
+        self.assertEqual(alert.last_seen, first)
+        GitHubWorkflowRun.objects.filter(project=self.project, run_id__in=[0, 1]).update(conclusion="cancelled")
+        snapshot, _ = recompute(self.project.pk, now=now)
+        alert.refresh_from_db()
+        self.assertEqual(alert.status, "OPEN")
+        self.assertEqual(alert.last_seen, first)
+        self.assertLess(alert.last_seen, snapshot.computed_at)
+        self.assertEqual(snapshot.reasons["detector_availability"]["ci_failure_rate"], "INSUFFICIENT_CI_SAMPLE")
+        response = self.client.get(f"/api/projects/{self.project.pk}/recommendations/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([entry for entry in response.data["limitations"] if entry["code"] == "DETECTOR_UNAVAILABLE"],
+            [{"code": "DETECTOR_UNAVAILABLE", "reason": "DETECTOR_NOT_EVALUATED", "kind": "CI_FAILURE_RATE"}])
+        self.assertNotIn("INVESTIGATE_CI_FAILURES", [entry["rule_id"] for entry in response.data["recommendations"]])
 
     def test_detector_unavailable_is_bounded_deduplicated_and_task_independent(self):
         HealthSnapshot.objects.create(project=self.project, computed_at=NOW, hour_bucket=NOW,
