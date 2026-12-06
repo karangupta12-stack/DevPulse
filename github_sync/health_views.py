@@ -173,9 +173,4 @@ class RecommendationsView(IntelligenceReadView):
     @staticmethod
     def service(project_id, now):
         from .recommendations import recommendations
-        state, failed = refresh_snapshot(project_id, skip_fresh=True, now=now)
-        if failed:
-            return Response({"detail": "Health data unavailable."}, status=503)
-        result = recommendations(project_id, now)
-        result["recompute_status"] = state
-        return result
+        return recommendations(project_id, now)

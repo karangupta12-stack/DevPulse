@@ -24,6 +24,30 @@ class TrendRecommendationTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 
+    def test_detector_unavailable_is_bounded_deduplicated_and_task_independent(self):
+        HealthSnapshot.objects.create(project=self.project, computed_at=NOW, hour_bucket=NOW,
+            reasons={"detector_availability": {"ci_failure_rate": "INSUFFICIENT_CI_SAMPLE", "task_deadline": "AVAILABLE"}})
+        GitHubConnection.objects.create(project=self.project, owner="a", repo="b", last_sync_status="SUCCESS", last_successful_synced_at=NOW)
+        task = Task.objects.create(project=self.project, title="x", due_date=NOW.date())
+        for fingerprint in ("ci-1", "ci-2"):
+            EngineeringAlert.objects.create(project=self.project, type="CI_FAILURE_RATE", severity="HIGH", fingerprint=fingerprint,
+                message="private", metadata={}, first_seen=NOW, last_seen=NOW)
+        EngineeringAlert.objects.create(project=self.project, type="TASK_DEADLINE", severity="MEDIUM", fingerprint="task",
+            message="private", metadata={"task_id": str(task.pk)}, first_seen=NOW, last_seen=NOW)
+        result = recommendations(self.project.pk, NOW)
+        self.assertEqual(result["limitations"], [{"code": "DETECTOR_UNAVAILABLE", "reason": "DETECTOR_NOT_EVALUATED", "kind": "CI_FAILURE_RATE"}])
+        self.assertEqual([item["rule_id"] for item in result["recommendations"]], ["REVIEW_UPCOMING_DEADLINES"])
+        self.assertEqual(result["recommendations"][0]["evidence"], {"alert_count": 1})
+        self.assertEqual(result["recommendations"][0]["related"], [{"task_id": str(task.pk), "task_number": task.number}])
+
+    def test_unknown_alert_kind_is_not_exposed(self):
+        HealthSnapshot.objects.create(project=self.project, computed_at=NOW, hour_bucket=NOW)
+        EngineeringAlert.objects.create(project=self.project, type="UNTRUSTED", severity="HIGH", fingerprint="unknown",
+            message="private", metadata={}, first_seen=NOW, last_seen=NOW)
+        result = recommendations(self.project.pk, NOW)
+        self.assertIn({"code": "DETECTOR_UNAVAILABLE", "reason": "DETECTOR_NOT_EVALUATED"}, result["limitations"])
+        self.assertNotIn("UNTRUSTED", str(result))
+
     def test_week_boundaries_and_never_synced(self):
         result = weekly_trends(self.project.pk, NOW)
         self.assertEqual(len(result["buckets"]), 8)
@@ -86,9 +110,13 @@ class TrendRecommendationTests(TestCase):
         GitHubConnection.objects.create(project=self.project, owner="a", repo="b", last_sync_status="SUCCESS", last_successful_synced_at=NOW)
         other = Project.objects.create(name="other", workspace=self.project.workspace)
         task = Task.objects.create(project=other, title="secret", due_date=NOW.date())
+        local = Task.objects.create(project=self.project, title="local", due_date=NOW.date())
+        EngineeringAlert.objects.create(project=self.project, type="TASK_DEADLINE", severity="MEDIUM", fingerprint="local", message="x", metadata={"task_id": str(local.pk)}, first_seen=NOW, last_seen=NOW)
         EngineeringAlert.objects.create(project=self.project, type="TASK_DEADLINE", severity="MEDIUM", fingerprint="foreign", message="x", metadata={"task_id": str(task.pk)}, first_seen=NOW, last_seen=NOW)
         result = recommendations(self.project.pk, NOW)
         self.assertNotIn(str(task.pk), str(result))
+        self.assertEqual(result["recommendations"][0]["evidence"]["alert_count"], 1)
+        self.assertEqual(result["recommendations"][0]["related"], [{"task_id": str(local.pk), "task_number": local.number}])
 
     def test_partial_sync_after_snapshot_suppresses_github(self):
         HealthSnapshot.objects.create(project=self.project, computed_at=NOW, hour_bucket=NOW, reasons={"detector_availability": {"ci_failure_rate": "AVAILABLE", "task_deadline": "AVAILABLE"}})
@@ -97,21 +125,30 @@ class TrendRecommendationTests(TestCase):
         for kind, severity, fingerprint, meta in [("CI_FAILURE_RATE", "HIGH", "ci", {}), ("TASK_DEADLINE", "MEDIUM", "task", {"task_id": str(task.pk)})]:
             EngineeringAlert.objects.create(project=self.project, type=kind, severity=severity, fingerprint=fingerprint, message="x", metadata=meta, first_seen=NOW, last_seen=NOW)
         result = recommendations(self.project.pk, NOW+timedelta(minutes=2))
-        self.assertIn("STALE_GITHUB_EVIDENCE", result["limitations"])
+        self.assertIn({"code": "STALE_GITHUB_EVIDENCE", "reason": "SNAPSHOT_BEFORE_LATEST_SYNC"}, result["limitations"])
         rules = [r["rule_id"] for r in result["recommendations"]]
         self.assertNotIn("INVESTIGATE_CI_FAILURES", rules)
         self.assertIn("REVIEW_UPCOMING_DEADLINES", rules)
 
-    def test_refresh_path_only_when_snapshot_missing_or_stale(self):
+    def test_recommendations_never_refresh_when_snapshot_missing_stale_or_fresh(self):
         now = django_timezone.now()
         path = f"/api/projects/{self.project.pk}/recommendations/"
-        HealthSnapshot.objects.create(project=self.project, computed_at=now, hour_bucket=now.replace(minute=0, second=0, microsecond=0))
-        with patch("github_sync.health_views.recompute") as compute:
-            self.client.get(path)
-            compute.assert_not_called()
-            HealthSnapshot.objects.filter(project=self.project).update(computed_at=now-timedelta(hours=2))
-            self.client.get(path)
-            compute.assert_called_once_with(self.project.pk, only_if_stale=True)
+        with patch("github_sync.health_views.recompute", side_effect=AssertionError), patch("github_sync.health_views.refresh_snapshot", side_effect=AssertionError):
+            before = (list(Task.objects.values_list("id", "updated_at")), list(EngineeringAlert.objects.values_list("id", "updated_at")), list(HealthSnapshot.objects.values_list("id", "updated_at")))
+            response = self.client.get(path)
+            self.assertEqual(response.data["limitations"], [{"code": "SNAPSHOT_MISSING_OR_STALE"}])
+            self.assertEqual(before, (list(Task.objects.values_list("id", "updated_at")), list(EngineeringAlert.objects.values_list("id", "updated_at")), list(HealthSnapshot.objects.values_list("id", "updated_at"))))
+            HealthSnapshot.objects.create(project=self.project, computed_at=now-timedelta(hours=2), hour_bucket=now.replace(minute=0, second=0, microsecond=0))
+            before = list(HealthSnapshot.objects.values_list("id", "updated_at"))
+            response = self.client.get(path)
+            self.assertEqual(response.data["recommendations"], [])
+            self.assertEqual(response.data["availability"], "RECOMMENDATIONS_UNAVAILABLE")
+            self.assertEqual(response.data["limitations"], [{"code": "SNAPSHOT_MISSING_OR_STALE"}])
+            self.assertEqual(before, list(HealthSnapshot.objects.values_list("id", "updated_at")))
+            HealthSnapshot.objects.filter(project=self.project).update(computed_at=now)
+            before = (list(Task.objects.values_list("id", "updated_at")), list(EngineeringAlert.objects.values_list("id", "updated_at")), list(HealthSnapshot.objects.values_list("id", "updated_at")))
+            self.assertEqual(self.client.get(path).status_code, 200)
+            self.assertEqual(before, (list(Task.objects.values_list("id", "updated_at")), list(EngineeringAlert.objects.values_list("id", "updated_at")), list(HealthSnapshot.objects.values_list("id", "updated_at"))))
 
     def test_query_count_constant_for_alerts(self):
         HealthSnapshot.objects.create(project=self.project, computed_at=NOW, hour_bucket=NOW, reasons={"detector_availability": {"task_deadline": "AVAILABLE"}})
@@ -129,7 +166,7 @@ class TrendRecommendationTests(TestCase):
         self.assertLessEqual(len(result["recommendations"][0]["related"]), 3)
 
     def test_refresh_failure_parity(self):
-        for endpoint in ("health", "recommendations"):
+        for endpoint in ("health",):
             with patch("github_sync.health_views.recompute", side_effect=ValueError("secret")):
                 with self.assertLogs("github_sync.health_views", level="ERROR") as logs:
                     response = self.client.get(f"/api/projects/{self.project.pk}/{endpoint}/")
@@ -137,7 +174,7 @@ class TrendRecommendationTests(TestCase):
                 self.assertNotIn("secret", str(logs.output))
         now = django_timezone.now()
         HealthSnapshot.objects.create(project=self.project, computed_at=now-timedelta(hours=2), hour_bucket=now.replace(minute=0, second=0, microsecond=0)-timedelta(hours=2))
-        for endpoint in ("health", "recommendations"):
+        for endpoint in ("health",):
             with patch("github_sync.health_views.recompute", side_effect=ValueError("secret")):
                 with self.assertLogs("github_sync.health_views", level="ERROR"):
                     response = self.client.get(f"/api/projects/{self.project.pk}/{endpoint}/")
@@ -191,9 +228,73 @@ class TrendRecommendationTests(TestCase):
             EngineeringAlert.objects.create(project=self.project, type=kind, severity=severity, fingerprint=fingerprint, message="x", metadata=meta, first_seen=NOW, last_seen=NOW)
         result = recommendations(self.project.pk, NOW)
         rules = [item["rule_id"] for item in result["recommendations"]]
-        self.assertIn("STALE_GITHUB_EVIDENCE", result["limitations"])
+        self.assertIn({"code": "STALE_GITHUB_EVIDENCE", "reason": "LATEST_SYNC_FAILED"}, result["limitations"])
         self.assertIn("REVIEW_UPCOMING_DEADLINES", rules)
         self.assertNotIn("INVESTIGATE_CI_FAILURES", rules)
+
+    def assert_limitation_reason(self, changes, reason):
+        HealthSnapshot.objects.create(project=self.project, computed_at=NOW, hour_bucket=NOW)
+        conn = GitHubConnection.objects.create(project=self.project, owner="a", repo="b", last_sync_status="SUCCESS", last_successful_synced_at=NOW)
+        GitHubConnection.objects.filter(pk=conn.pk).update(**changes)
+        result = recommendations(self.project.pk, NOW+timedelta(minutes=2))
+        self.assertIn({"code": "STALE_GITHUB_EVIDENCE", "reason": reason}, result["limitations"])
+
+    def test_stale_github_limitation(self):
+        self.assert_limitation_reason({"last_successful_synced_at": NOW-timedelta(days=2)}, "GITHUB_DATA_STALE")
+
+    def test_failed_sync_limitation(self):
+        self.assert_limitation_reason({"last_sync_status": "FAILED"}, "LATEST_SYNC_FAILED")
+
+    def test_running_sync_limitation(self):
+        self.assert_limitation_reason({"last_sync_status": "RUNNING"}, "SYNC_IN_PROGRESS")
+
+    def test_snapshot_before_sync_limitation(self):
+        self.assert_limitation_reason({"last_sync_status": "PARTIAL", "last_synced_at": NOW+timedelta(minutes=1)}, "SNAPSHOT_BEFORE_LATEST_SYNC")
+
+    def test_evidence_change_suppresses_github_metrics_and_preserves_tasks(self):
+        from .evidence import connection_evidence
+        conn = GitHubConnection.objects.create(project=self.project, owner="a", repo="b", last_sync_status="SUCCESS", last_successful_synced_at=NOW)
+        HealthSnapshot.objects.create(project=self.project, computed_at=NOW, hour_bucket=NOW, reasons={"detector_availability": {"task_deadline": "AVAILABLE", "ci_failure_rate": "AVAILABLE"}})
+        task = Task.objects.create(project=self.project, title="x", due_date=NOW.date())
+        for kind, severity, fingerprint, meta in [("CI_FAILURE_RATE", "HIGH", "ci", {}), ("TASK_DEADLINE", "MEDIUM", "task", {"task_id": str(task.pk)})]:
+            EngineeringAlert.objects.create(project=self.project, type=kind, severity=severity, fingerprint=fingerprint, message="x", metadata=meta, first_seen=NOW, last_seen=NOW)
+        def read_then_change(project_id):
+            result = connection_evidence(project_id)
+            GitHubConnection.objects.filter(pk=conn.pk).update(repo="changed")
+            return result
+        with patch("github_sync.recommendations.connection_evidence", side_effect=read_then_change):
+            result = recommendations(self.project.pk, NOW)
+        self.assertIn({"code": "STALE_GITHUB_EVIDENCE", "reason": "EVIDENCE_CHANGED_DURING_READ"}, result["limitations"])
+        rules = [r["rule_id"] for r in result["recommendations"]]
+        self.assertIn("REVIEW_UPCOMING_DEADLINES", rules)
+        self.assertNotIn("INVESTIGATE_CI_FAILURES", rules)
+        GitHubConnection.objects.filter(pk=conn.pk).update(repo="b")
+        with patch("github_sync.trends.connection_evidence", side_effect=read_then_change):
+            result = weekly_trends(self.project.pk, NOW)
+        self.assertIn({"code": "STALE_GITHUB_EVIDENCE", "reason": "EVIDENCE_CHANGED_DURING_READ"}, result["limitations"])
+        self.assertIsNone(result["buckets"][-1]["prs_opened"])
+
+    def test_malformed_metadata_is_ignored(self):
+        HealthSnapshot.objects.create(project=self.project, computed_at=NOW, hour_bucket=NOW, reasons={"detector_availability": {"task_deadline": "AVAILABLE", "pr_review_delay": "AVAILABLE"}})
+        GitHubConnection.objects.create(project=self.project, owner="a", repo="b", last_sync_status="SUCCESS", last_successful_synced_at=NOW)
+        for index, value in enumerate(([], {}, True, "bad-uuid", -1, 10**30)):
+            for kind, field in (("TASK_DEADLINE", "task_id"), ("PR_REVIEW_DELAY", "pr_number")):
+                EngineeringAlert.objects.create(project=self.project, type=kind, severity="MEDIUM", fingerprint=f"{kind}:{index}", message="x", metadata={field: value}, first_seen=NOW, last_seen=NOW)
+        with patch("github_sync.health_views.timezone.now", return_value=NOW):
+            response = self.client.get(f"/api/projects/{self.project.pk}/recommendations/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["recommendations"], [])
+
+    def test_same_pr_number_is_scoped_to_project(self):
+        HealthSnapshot.objects.create(project=self.project, computed_at=NOW, hour_bucket=NOW, reasons={"detector_availability": {"pr_review_delay": "AVAILABLE"}})
+        GitHubConnection.objects.create(project=self.project, owner="a", repo="b", last_sync_status="SUCCESS", last_successful_synced_at=NOW)
+        other = Project.objects.create(name="other", workspace=self.project.workspace)
+        local = GitHubPullRequest.objects.create(project=self.project, number=4, title="x", state="open", created_at=NOW-timedelta(days=5), review_checked_at=NOW)
+        GitHubPullRequest.objects.create(project=other, number=4, title="secret", state="closed", created_at=NOW-timedelta(days=5))
+        EngineeringAlert.objects.create(project=self.project, type="PR_REVIEW_DELAY", severity="MEDIUM", fingerprint="pr:4", message="x", metadata={"pr_number": 4}, first_seen=NOW, last_seen=NOW)
+        item = recommendations(self.project.pk, NOW)["recommendations"][0]
+        self.assertEqual(item["evidence"]["alert_count"], 1)
+        self.assertEqual(item["related"], [{"pr_id": str(local.pk), "pr_number": 4}])
 
     def test_endpoints_read_only_without_external_calls(self):
         now = django_timezone.now()
