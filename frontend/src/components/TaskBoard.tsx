@@ -86,6 +86,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
   >(initialTab ?? 'tasks');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [healthRefresh, setHealthRefresh] = useState(0);
+  const [restrictedInsightsProject, setRestrictedInsightsProject] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -333,8 +334,8 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
         <ProjectFileStorage project={project} role={currentWorkspaceRole} />
       ) : activeTab === 'insights' ? (
         <>
-          <EngineeringHealth key={`${project.id}:${healthRefresh}`} projectId={project.id} role={currentWorkspaceRole} tasks={tasks.filter((task) => task.project === project.id)} onOpenTask={openTaskDetails} refreshKey={healthRefresh} />
-          <GitHubInsights key={project.id} project={project} role={currentWorkspaceRole} onSyncSuccess={() => setHealthRefresh((value) => value + 1)} />
+          <EngineeringHealth key={`${project.id}:${healthRefresh}`} projectId={project.id} role={currentWorkspaceRole} tasks={tasks.filter((task) => task.project === project.id)} onOpenTask={openTaskDetails} onAccessDenied={setRestrictedInsightsProject} refreshKey={healthRefresh} />
+          {restrictedInsightsProject !== project.id && <GitHubInsights key={project.id} project={project} role={currentWorkspaceRole} onSyncSuccess={() => setHealthRefresh((value) => value + 1)} />}
         </>
       ) : (
         <>

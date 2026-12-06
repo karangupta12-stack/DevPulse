@@ -32,10 +32,11 @@ interface Props {
   role: WorkspaceRole | null;
   tasks: Task[];
   onOpenTask: (task: Task) => void;
+  onAccessDenied: (projectId: string) => void;
   refreshKey: number;
 }
 
-export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshKey }: Props) {
+export function EngineeringHealth({ projectId, role, tasks, onOpenTask, onAccessDenied, refreshKey }: Props) {
   const [health, setHealth] = useState<Health | null>(null);
   const [alerts, setAlerts] = useState<AlertPage | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
@@ -50,7 +51,24 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
   const manualRequest = useRef<AbortController | null>(null);
   const submitting = useRef(false);
   const insightsSettled = useRef(false);
+  const insightsEpoch = useRef(0);
+  const accessBlocked = useRef(false);
+  const [accessDenied, setAccessDenied] = useState(false);
   const [insightsGeneration, setInsightsGeneration] = useState(0);
+
+  const denyAccess = useCallback(() => {
+    accessBlocked.current = true;
+    insightsEpoch.current += 1;
+    healthRequest.current?.abort();
+    alertRequest.current?.abort();
+    manualRequest.current?.abort();
+    setHealth(null);
+    setAlerts(null);
+    setHealthLoading(false);
+    setAlertsLoading(false);
+    setAccessDenied(true);
+    onAccessDenied(projectId);
+  }, [projectId, onAccessDenied]);
 
   const loadHealth = useCallback(async () => {
     healthRequest.current?.abort();
@@ -61,16 +79,20 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
     try {
       const data = await getHealth(projectId, controller.signal);
       if (!controller.signal.aborted) setHealth(data);
-    } catch {
-      if (!controller.signal.aborted) setHealthError('Health data is temporarily unavailable.');
+    } catch (error: unknown) {
+      if (!controller.signal.aborted) {
+        if (axios.isAxiosError(error) && [401, 403, 404].includes(error.response?.status ?? 0)) denyAccess();
+        else setHealthError('Health data is temporarily unavailable.');
+      }
     } finally {
       if (!controller.signal.aborted) {
         setHealthLoading(false);
         insightsSettled.current = true;
+        insightsEpoch.current += 1;
         setInsightsGeneration((value) => value + 1);
       }
     }
-  }, [projectId]);
+  }, [projectId, denyAccess]);
 
   const loadAlerts = useCallback(async (nextPage: number) => {
     alertRequest.current?.abort();
@@ -81,12 +103,15 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
     try {
       const data = await getAlerts(projectId, nextPage, controller.signal);
       if (!controller.signal.aborted) { setAlerts(data); setPage(nextPage); }
-    } catch {
-      if (!controller.signal.aborted) setAlertsError('Engineering alerts are temporarily unavailable.');
+    } catch (error: unknown) {
+      if (!controller.signal.aborted) {
+        if (axios.isAxiosError(error) && [401, 403, 404].includes(error.response?.status ?? 0)) denyAccess();
+        else setAlertsError('Engineering alerts are temporarily unavailable.');
+      }
     } finally {
       if (!controller.signal.aborted) setAlertsLoading(false);
     }
-  }, [projectId]);
+  }, [projectId, denyAccess]);
 
   useEffect(() => {
     let active = true;
@@ -117,11 +142,15 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
     try {
       healthRequest.current?.abort();
       const result = await recomputeHealth(projectId, controller.signal);
-      if (!controller.signal.aborted) { setHealth(result); setHealthLoading(false); void loadAlerts(1); insightsSettled.current = true; setInsightsGeneration((value) => value + 1); }
+      if (!controller.signal.aborted && !accessBlocked.current) {
+        insightsEpoch.current += 1;
+        setHealth(result); setHealthLoading(false); void loadAlerts(1); insightsSettled.current = true; setInsightsGeneration((value) => value + 1);
+      }
     } catch (error: unknown) {
       if (controller.signal.aborted) return;
       const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-      if (status === 429) {
+      if (status === 401 || status === 403 || status === 404) denyAccess();
+      else if (status === 429) {
         const wait = axios.isAxiosError(error) ? retryDelay(error.response?.headers?.['retry-after']) : 60;
         cooldowns.set(projectId, Date.now() + wait * 1000);
         setRemaining(wait);
@@ -131,10 +160,12 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
     } finally {
       if (!controller.signal.aborted) {
         submitting.current = false; setManualBusy(false); setHealthLoading(false);
-        if (!insightsSettled.current) { insightsSettled.current = true; setInsightsGeneration((value) => value + 1); }
+        if (!insightsSettled.current && !accessBlocked.current) { insightsSettled.current = true; insightsEpoch.current += 1; setInsightsGeneration((value) => value + 1); }
       }
     }
   };
+
+  if (accessDenied) return <p role="status" className="rounded-xl border border-slate-700 p-4 text-sm text-slate-300">Project information is unavailable or access has changed.</p>;
 
   const available = health ? Object.values(health.signals).filter((item) => item.available).length : 0;
   const synced = dateText(health?.data_synced_at ?? null);
@@ -155,7 +186,7 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
         {(role === 'OWNER' || role === 'ADMIN') && <button type="button" className={button} disabled={manualBusy || remaining > 0} onClick={() => void recalculate()}>{manualBusy ? 'Recalculating…' : 'Recalculate'}</button>}
       </div>
       {remaining > 0 && <p className="mt-2 text-xs text-amber-300">Try again in {remaining} seconds.</p>}
-      {healthError && <p role="status" className="mt-2 text-sm text-amber-300">{healthError}</p>}
+      {healthError && <p role="status" className="mt-2 text-sm text-amber-300">{healthError}{health && ' Showing the last available health data.'}</p>}
       {health && <>
         {health.recompute_status === 'unavailable' && <p className="mt-2 text-sm text-amber-300">Showing the last available health calculation. Recalculation is temporarily unavailable.</p>}
         {health.recompute_status === 'sync_busy' && <p className="mt-2 text-sm text-amber-300">GitHub sync is running; showing the last available calculation.</p>}
@@ -198,6 +229,6 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, refreshK
         <button type="button" className={button} disabled={alertsLoading || page * alerts.page_size >= alerts.count} onClick={() => void loadAlerts(page + 1)}>Next</button>
       </div>}
     </section>
-    <EngineeringTrends projectId={projectId} generation={insightsGeneration} tasks={tasks} onOpenTask={onOpenTask} />
+    <EngineeringTrends projectId={projectId} generation={insightsGeneration} epoch={insightsEpoch} onAccessDenied={denyAccess} tasks={tasks} onOpenTask={onOpenTask} />
   </div>;
 }

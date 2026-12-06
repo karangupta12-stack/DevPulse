@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { getRecommendations, getTrends } from '../api/intelligence';
+import type { RefObject } from 'react';
+import axios from 'axios';
+import { getRecommendations, getTrends, isRecommendations, isTrends } from '../api/intelligence';
 import type { Limitation, Recommendation, Trends, Recommendations } from '../api/intelligence';
 import type { Task } from '../types/task';
 import { formatTaskNumber } from '../utils/taskDisplay';
@@ -59,8 +61,8 @@ function RecommendationCard({ item, projectId, tasks, onOpenTask }: { item: Reco
   </article>;
 }
 
-interface Props { projectId: string; generation: number; tasks: Task[]; onOpenTask: (task: Task) => void }
-export function EngineeringTrends({ projectId, generation, tasks, onOpenTask }: Props) {
+interface Props { projectId: string; generation: number; epoch: RefObject<number>; onAccessDenied: () => void; tasks: Task[]; onOpenTask: (task: Task) => void }
+export function EngineeringTrends({ projectId, generation, epoch, onAccessDenied, tasks, onOpenTask }: Props) {
   const [trends, setTrends] = useState<Trends | null>(null);
   const [recs, setRecs] = useState<Recommendations | null>(null);
   const [loading, setLoading] = useState({ trends: true, recs: true });
@@ -68,27 +70,35 @@ export function EngineeringTrends({ projectId, generation, tasks, onOpenTask }: 
   useEffect(() => {
     if (!generation) return;
     const controller = new AbortController();
+    const requestEpoch = epoch.current;
+    const current = () => !controller.signal.aborted && epoch.current === requestEpoch;
+    const failed = (error: unknown, section: 'trends' | 'recs') => {
+      if (!current()) return;
+      const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+      if (status === 401 || status === 403 || status === 404) onAccessDenied();
+      else setErrors((state) => ({ ...state, [section]: true }));
+    };
     void Promise.resolve().then(() => {
-      if (controller.signal.aborted) return;
+      if (!current()) return;
       setLoading({ trends: true, recs: true });
       setErrors({ trends: false, recs: false });
       void getTrends(projectId, controller.signal).then((data) => {
-        if (!controller.signal.aborted) {
-          if (Array.isArray(data?.buckets) && data.buckets.every((bucket) => bucket && typeof bucket.start === 'string' && bucket.ci && typeof bucket.ci === 'object')) setTrends(data);
+        if (current()) {
+          if (isTrends(data)) setTrends(data);
           else setErrors((state) => ({ ...state, trends: true }));
         }
-      }).catch(() => { if (!controller.signal.aborted) setErrors((state) => ({ ...state, trends: true })); })
-        .finally(() => { if (!controller.signal.aborted) setLoading((state) => ({ ...state, trends: false })); });
+      }).catch((error: unknown) => failed(error, 'trends'))
+        .finally(() => { if (current()) setLoading((state) => ({ ...state, trends: false })); });
       void getRecommendations(projectId, controller.signal).then((data) => {
-        if (!controller.signal.aborted) {
-          if (Array.isArray(data?.recommendations) && data.recommendations.every((item) => item && typeof item.rule_id === 'string' && typeof item.title === 'string' && typeof item.explanation === 'string' && (!item.related || Array.isArray(item.related))) && Array.isArray(data?.limitations) && data.limitations.every((item) => item && typeof item.code === 'string')) setRecs(data);
+        if (current()) {
+          if (isRecommendations(data)) setRecs(data);
           else setErrors((state) => ({ ...state, recs: true }));
         }
-      }).catch(() => { if (!controller.signal.aborted) setErrors((state) => ({ ...state, recs: true })); })
-        .finally(() => { if (!controller.signal.aborted) setLoading((state) => ({ ...state, recs: false })); });
+      }).catch((error: unknown) => failed(error, 'recs'))
+        .finally(() => { if (current()) setLoading((state) => ({ ...state, recs: false })); });
     });
     return () => controller.abort();
-  }, [projectId, generation]);
+  }, [projectId, generation, epoch, onAccessDenied]);
 
   const buckets = trends?.buckets ?? [];
   const maxTask = scale(buckets.map((b) => b.task_completions));
