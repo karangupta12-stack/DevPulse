@@ -108,7 +108,7 @@ class HealthRecomputeView(APIView):
         if request.query_params or request.data:
             return Response({"detail": "This endpoint accepts no inputs."}, status=400)
         try:
-            recompute(project.pk)
+            recompute(project.pk, actor=request.user)
         except HealthBusy:
             return Response({"detail": "GitHub sync is in progress."}, status=409)
         except HealthThrottled as exc:

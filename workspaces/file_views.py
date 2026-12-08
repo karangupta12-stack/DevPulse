@@ -1,3 +1,4 @@
+from audit.services import record_audit
 import logging
 
 from django.db import DatabaseError
@@ -154,6 +155,7 @@ class ProjectFileDetailView(APIView):
         file_id = project_file.id
         try:
             with transaction.atomic():
+                record_audit(actor=request.user, action="FILE_DELETED", object_id=file_id, workspace_id=project_file.project.workspace_id, project_id=project_file.project_id)
                 enqueue_file_delete(file_id)
                 resource_type = (
                     "image" if project_file.file_type.startswith("image/") else "raw"

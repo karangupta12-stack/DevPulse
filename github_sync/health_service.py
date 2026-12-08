@@ -1,4 +1,5 @@
 """Project-locked, database-only engineering health recomputation."""
+from audit.services import record_audit
 from datetime import timedelta, timezone as dt_timezone
 
 from django.conf import settings
@@ -39,7 +40,7 @@ def freshness(snapshot, connection, now):
             "github_age_seconds": max(0, int((now - synced).total_seconds())) if synced else None}
 
 
-def recompute(project_id, *, now=None, bypass_cooldown=False, only_if_stale=False):
+def recompute(project_id, *, actor=None, now=None, bypass_cooldown=False, only_if_stale=False):
     now = now or timezone.now()
     # The gate commits before calculation, so a failed calculation still throttles retries.
     with transaction.atomic():
@@ -124,6 +125,8 @@ def recompute(project_id, *, now=None, bypass_cooldown=False, only_if_stale=Fals
         if resolves:
             EngineeringAlert.objects.bulk_update(resolves, ["status"])
         HealthSnapshot.objects.filter(project_id=project_id, computed_at__lt=now - timedelta(days=90)).delete()
+        if actor is not None:
+            record_audit(actor=actor, action="HEALTH_RECOMPUTED", object_id=snapshot.pk, workspace_id=project.workspace_id, project_id=project.pk)
         return snapshot, "computed"
 
 

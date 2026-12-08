@@ -1,3 +1,4 @@
+from audit.services import record_audit
 from django.db import transaction
 from django.utils import timezone
 from django.http import Http404
@@ -21,7 +22,7 @@ from .client import (
     GitHubTimeoutError,
     InvalidRepoIdentifierError,
 )
-from .crypto import TokenEncryptionError, encrypt_token, get_token_last4
+from .crypto import TokenEncryptionError, decrypt_token, encrypt_token, get_token_last4
 from .models import (
     GitHubCommit,
     GitHubConnection,
@@ -141,6 +142,12 @@ class GitHubConnectionView(APIView):
                 if existing.sync_lock_until and existing.sync_lock_until > timezone.now():
                     return Response({"detail": "GitHub sync is in progress."}, status=status.HTTP_409_CONFLICT)
                 repo_changed = existing.owner != owner or existing.repo != repo
+                try:
+                    token_unchanged = decrypt_token(existing.encrypted_token) == token
+                except TokenEncryptionError:
+                    token_unchanged = False
+                if not repo_changed and token_unchanged:
+                    return Response({"connected": True, **GitHubConnectionStatusSerializer(existing).data})
                 if repo_changed:
                     clear_repository_health(project.pk)
                     GitHubCommit.objects.filter(project=project).delete()
@@ -157,6 +164,7 @@ class GitHubConnectionView(APIView):
                 existing.save()
                 connection = existing
 
+            record_audit(actor=request.user, action="GITHUB_CONNECTED", object_id=connection.pk, workspace_id=project.workspace_id, project_id=project.pk)
         data = GitHubConnectionStatusSerializer(connection).data
         return Response(
             {"connected": True, **data},
@@ -176,6 +184,8 @@ class GitHubConnectionView(APIView):
             GitHubCommit.objects.filter(project=project).delete()
             GitHubPullRequest.objects.filter(project=project).delete()
             GitHubWorkflowRun.objects.filter(project=project).delete()
+            if existing:
+                record_audit(actor=request.user, action="GITHUB_DISCONNECTED", object_id=existing.pk, workspace_id=project.workspace_id, project_id=project.pk)
             GitHubConnection.objects.filter(project=project).delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -188,7 +198,7 @@ class GitHubSyncView(APIView):
             project_id, request.user, require_admin=True
         )
         try:
-            result = sync_project_github(project)
+            result = sync_project_github(project, actor=request.user)
         except GitHubNotConnectedError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except SyncAlreadyRunningError as exc:

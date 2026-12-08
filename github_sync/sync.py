@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from audit.services import record_audit
+
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import logging
@@ -373,6 +375,7 @@ def _persist_workflow_runs(
 def sync_project_github(
     project,
     *,
+    actor=None,
     time_budget_seconds: float = SYNC_TIME_BUDGET_SECONDS,
     request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
     transport=None,
@@ -407,6 +410,8 @@ def sync_project_github(
             .update(sync_lock_until=lease_until, sync_lock_token=lock_token,
                     last_sync_status=GitHubConnection.SyncStatus.RUNNING)
         )
+        if acquired and actor is not None:
+            record_audit(actor=actor, action="GITHUB_SYNC_STARTED", object_id=connection.pk, workspace_id=project.workspace_id, project_id=project.pk)
     if acquired == 0:
         raise SyncAlreadyRunningError(
             "A GitHub sync is already in progress for this project."

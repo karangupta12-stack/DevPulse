@@ -1,3 +1,6 @@
+from django.db import transaction
+from audit.services import record_audit, record_failed_login
+from .serializers import CredentialRejection
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -43,11 +46,18 @@ class LoginView(APIView):
             data=request.data,
             context={"request": request},
         )
-        serializer.is_valid(raise_exception=True)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except CredentialRejection as exc:
+            record_failed_login()
+            # Return directly: DRF exception handling would mark ATOMIC_REQUESTS rollback.
+            return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
 
         user = serializer.validated_data["user"]
 
-        refresh = RefreshToken.for_user(user)
+        with transaction.atomic():
+            refresh = RefreshToken.for_user(user)
+            record_audit(actor=user, action="LOGIN_SUCCESS", object_id=user.pk)
 
         return Response(
             {
@@ -67,7 +77,9 @@ class LogoutView(APIView):
     def post(self, request):
         serializer = LogoutSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        with transaction.atomic():
+            serializer.save()
+            record_audit(actor=request.user, action="LOGOUT", object_id=request.user.pk)
 
         return Response(
             {

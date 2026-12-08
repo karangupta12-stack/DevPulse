@@ -1,6 +1,7 @@
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
+from rest_framework.exceptions import APIException
 from rest_framework_simplejwt.tokens import RefreshToken, TokenError
 
 from .models import User
@@ -46,6 +47,14 @@ class RegisterSerializer(serializers.ModelSerializer):
         return User.objects.create_user(**validated_data)
 
 
+class CredentialRejection(APIException):
+    """Bypass serializer ValidationError wrapping so the view can persist rejection."""
+    status_code = 400
+
+    def __init__(self, detail):
+        super().__init__({"non_field_errors": [detail]}, code="invalid")
+
+
 class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField()
     password = serializers.CharField(write_only=True)
@@ -61,12 +70,12 @@ class LoginSerializer(serializers.Serializer):
         )
 
         if not user:
-            raise serializers.ValidationError(
+            raise CredentialRejection(
                 "Invalid email or password."
             )
 
         if not user.is_active:
-            raise serializers.ValidationError(
+            raise CredentialRejection(
                 "User account is disabled."
             )
 

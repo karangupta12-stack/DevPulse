@@ -1,3 +1,4 @@
+from audit.services import record_audit
 import datetime
 from itertools import chain
 from django.db import models, transaction
@@ -112,8 +113,16 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
         workspace = serializer.save(owner=self.request.user)
         workspace.ensure_owner_membership()
 
+    def perform_update(self, serializer):
+        with transaction.atomic():
+            current = Workspace.objects.select_for_update().get(pk=serializer.instance.pk)
+            workspace = serializer.save()
+            if current.name != workspace.name:
+                record_audit(actor=self.request.user, action="WORKSPACE_RENAMED", object_id=workspace.pk, workspace_id=workspace.pk)
+
     def perform_destroy(self, instance):
         with transaction.atomic():
+            record_audit(actor=self.request.user, action="WORKSPACE_DELETED", object_id=instance.pk, workspace_id=instance.pk)
             enqueue_delete_events(
                 _iter_workspace_search_document_ids(workspace_id=instance.id)
             )
@@ -140,7 +149,9 @@ class WorkspaceProjectListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         workspace = self.get_workspace(require_write=True)
-        serializer.save(workspace=workspace)
+        with transaction.atomic():
+            project = serializer.save(workspace=workspace)
+            record_audit(actor=self.request.user, action="PROJECT_CREATED", object_id=project.pk, workspace_id=workspace.pk, project_id=project.pk)
 
 
 class ProjectDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -170,6 +181,7 @@ class ProjectDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def perform_destroy(self, instance):
         with transaction.atomic():
+            record_audit(actor=self.request.user, action="PROJECT_DELETED", object_id=instance.pk, workspace_id=instance.workspace_id, project_id=instance.pk)
             enqueue_delete_events(
                 _iter_workspace_search_document_ids(project_id=instance.id)
             )
@@ -253,6 +265,7 @@ class TaskDetailView(generics.RetrieveUpdateDestroyAPIView):
     def perform_destroy(self, instance):
         task_id = instance.id
         with transaction.atomic():
+            record_audit(actor=self.request.user, action="TASK_DELETED", object_id=instance.pk, workspace_id=instance.project.workspace_id, project_id=instance.project_id, details={"task_number": instance.number})
             instance.delete()
             enqueue_task_delete(task_id)
 
@@ -397,18 +410,35 @@ class WorkspaceInvitationListCreateAPIView(generics.ListCreateAPIView):
         ).exists():
             raise ValidationError({"email": "An active invitation already exists for this email."})
 
-        expires_at = now + datetime.timedelta(days=7)
-        serializer.save(
-            workspace=workspace,
-            invited_by=self.request.user,
-            email=email,
-            role=role,
-            expires_at=expires_at,
-            status=WorkspaceInvitation.StatusChoices.PENDING,
-        )
+        with transaction.atomic():
+            expires_at = now + datetime.timedelta(days=7)
+            invitation = serializer.save(
+                workspace=workspace,
+                invited_by=self.request.user,
+                email=email,
+                role=role,
+                expires_at=expires_at,
+                status=WorkspaceInvitation.StatusChoices.PENDING,
+            )
+            record_audit(actor=self.request.user, action="MEMBER_INVITED", object_id=invitation.pk, workspace_id=workspace.pk, details={"role": role})
+
 
 
 class WorkspaceMemberDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
+    def perform_update(self, serializer):
+        with transaction.atomic():
+            previous = WorkspaceMembership.objects.select_for_update().get(pk=serializer.instance.pk)
+            member = serializer.save()
+            if previous.role != member.role:
+                record_audit(actor=self.request.user, action="MEMBER_ROLE_CHANGED", object_id=member.pk,
+                    workspace_id=member.workspace_id, details={"target_id": str(member.user_id), "old_role": previous.role, "new_role": member.role})
+
+    def perform_destroy(self, instance):
+        with transaction.atomic():
+            record_audit(actor=self.request.user, action="MEMBER_REMOVED", object_id=instance.pk,
+                workspace_id=instance.workspace_id, details={"target_id": str(instance.user_id)})
+            instance.delete()
+
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = WorkspaceMembershipSerializer
 
@@ -509,14 +539,20 @@ class AcceptInvitationAPIView(generics.GenericAPIView):
             invitation.save(update_fields=["status", "updated_at"])
             raise ValidationError({"detail": "You are already a member of this workspace."})
 
-        membership = WorkspaceMembership.objects.create(
-            workspace=invitation.workspace,
-            user=request.user,
-            role=invitation.role,
-        )
-        invitation.status = WorkspaceInvitation.StatusChoices.ACCEPTED
-        invitation.save(update_fields=["status", "updated_at"])
+        with transaction.atomic():
+            invitation = WorkspaceInvitation.objects.select_for_update().get(pk=invitation.pk)
+            if invitation.status != WorkspaceInvitation.StatusChoices.PENDING:
+                raise ValidationError({"detail": "Invitation is no longer pending."})
+            membership = WorkspaceMembership.objects.create(
+                workspace=invitation.workspace,
+                user=request.user,
+                role=invitation.role,
+            )
+            invitation.status = WorkspaceInvitation.StatusChoices.ACCEPTED
+            invitation.save(update_fields=["status", "updated_at"])
 
+            record_audit(actor=request.user, action="INVITATION_ACCEPTED", object_id=invitation.pk,
+                workspace_id=invitation.workspace_id, details={"role": invitation.role})
         return Response(
             {
                 "detail": "Invitation accepted successfully.",
@@ -650,6 +686,7 @@ class DocumentDetailView(generics.RetrieveUpdateDestroyAPIView):
     def perform_destroy(self, instance):
         doc_id = instance.id
         with transaction.atomic():
+            record_audit(actor=self.request.user, action="DOCUMENT_DELETED", object_id=instance.pk, workspace_id=instance.project.workspace_id, project_id=instance.project_id)
             instance.delete()
             enqueue_document_delete(doc_id)
 

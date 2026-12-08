@@ -1,3 +1,4 @@
+from audit.services import record_audit
 from django.http import Http404
 from django.db import transaction
 from django.utils import timezone
@@ -169,6 +170,7 @@ class APIRequestDetailView(generics.RetrieveUpdateDestroyAPIView):
     def perform_destroy(self, instance):
         req_id = instance.id
         with transaction.atomic():
+            record_audit(actor=self.request.user, action="API_REQUEST_DELETED", object_id=instance.pk, workspace_id=instance.collection.project.workspace_id, project_id=instance.collection.project_id)
             instance.delete()
             enqueue_api_request_delete(req_id)
 

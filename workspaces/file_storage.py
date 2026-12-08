@@ -1,3 +1,4 @@
+from audit.services import record_audit
 import codecs
 import logging
 import uuid
@@ -246,6 +247,7 @@ def create_project_file(project, uploader_user, uploaded_file, validated):
             )
             from search.outbox import enqueue_file_upsert
             enqueue_file_upsert(project_file)
+            record_audit(actor=uploader_user, action="FILE_UPLOADED", object_id=project_file.pk, workspace_id=project.workspace_id, project_id=project.pk)
             return project_file
     except Exception as exc:
         _cleanup_uploaded_asset(cloud_public_id, validated["resource_type"])

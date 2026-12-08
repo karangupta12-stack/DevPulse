@@ -59,6 +59,7 @@ INSTALLED_APPS = [
     "notifications",
     "search",
     "github_sync",
+    "audit",
 ]
 
 MIDDLEWARE = [
