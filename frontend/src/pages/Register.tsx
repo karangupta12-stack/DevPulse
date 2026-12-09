@@ -64,12 +64,19 @@ export const Register: React.FC = () => {
       navigate('/dashboard', { replace: true });
     } catch (err: unknown) {
       if (axios.isAxiosError(err)) {
+        if (err.response?.status === 429) {
+          const seconds = Number(err.response.headers?.['retry-after']);
+          setApiError(Number.isInteger(seconds) && seconds > 0
+            ? `Too many attempts. Please wait ${seconds} ${seconds === 1 ? 'second' : 'seconds'} and try again.`
+            : 'Too many attempts. Please wait a minute and try again.');
+          return;
+        }
         const data = err.response?.data;
         let fieldErrorHandled = false;
 
         if (data && typeof data === 'object') {
           if (Array.isArray(data.email) && data.email.length > 0) {
-            setError('email', { message: String(data.email[0]) });
+            setError('email', { message: 'Unable to use the provided email address.' });
             fieldErrorHandled = true;
           }
           if (Array.isArray(data.password) && data.password.length > 0) {
@@ -81,10 +88,10 @@ export const Register: React.FC = () => {
             fieldErrorHandled = true;
           }
           if (Array.isArray(data.non_field_errors) && data.non_field_errors.length > 0) {
-            setApiError(String(data.non_field_errors[0]));
+            setApiError('Unable to create account with the provided details.');
             fieldErrorHandled = true;
           } else if (typeof data.detail === 'string') {
-            setApiError(data.detail);
+            setApiError('Unable to create account with the provided details.');
             fieldErrorHandled = true;
           }
         }

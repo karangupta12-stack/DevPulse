@@ -49,12 +49,15 @@ export const Login: React.FC = () => {
     } catch (err: unknown) {
       if (axios.isAxiosError(err)) {
         const data = err.response?.data;
-        if (data?.non_field_errors && Array.isArray(data.non_field_errors) && data.non_field_errors.length > 0) {
-          setApiError(String(data.non_field_errors[0]));
-        } else if (typeof data?.detail === 'string') {
-          setApiError(data.detail);
+        if (err.response?.status === 429) {
+          const seconds = Number(err.response.headers?.['retry-after']);
+          setApiError(Number.isInteger(seconds) && seconds > 0
+            ? `Too many attempts. Please wait ${seconds} ${seconds === 1 ? 'second' : 'seconds'} and try again.`
+            : 'Too many attempts. Please wait a minute and try again.');
         } else if (err.response?.status === 400 || err.response?.status === 401) {
           setApiError('Invalid email or password.');
+        } else if (typeof data?.detail === 'string') {
+          setApiError('An unexpected server error occurred. Please try again.');
         } else {
           setApiError('An unexpected server error occurred. Please try again.');
         }
