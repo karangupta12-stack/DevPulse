@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
 import axios from 'axios';
 import {
   Users,
@@ -32,6 +32,8 @@ import type {
   WorkspaceRole,
 } from '../types/membership';
 import * as memberApi from '../api/members';
+import { AuditActivity } from '../components/AuditActivity';
+import type { AuditActivityHandle } from '../components/AuditActivity';
 
 export const Settings: React.FC = () => {
   const {
@@ -45,7 +47,8 @@ export const Settings: React.FC = () => {
   } = useWorkspace();
   const { user } = useAuth();
 
-  const [activeTab, setActiveTab] = useState<'general' | 'members' | 'invitations'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'members' | 'invitations' | 'activity' | 'account'>('general');
+  const [auditDenied, setAuditDenied] = useState<string | null>(null);
   const [workspaceName, setWorkspaceName] = useState(currentWorkspace?.name || '');
   const [isRenaming, setIsRenaming] = useState(false);
   const [isRolesMatrixOpen, setIsRolesMatrixOpen] = useState(false);
@@ -79,6 +82,23 @@ export const Settings: React.FC = () => {
     currentWorkspace?.owner === user?.id;
   const isAdmin = currentWorkspaceRole === 'ADMIN' || currentMembership?.role === 'ADMIN';
   const canManageMembers = isOwner || isAdmin;
+  const auditDenialKey = user && currentWorkspace ? JSON.stringify([user.id, currentWorkspace.id]) : null;
+  const canViewActivity = !!currentWorkspace && (currentWorkspaceRole === 'OWNER' || currentWorkspaceRole === 'ADMIN') && auditDenied !== auditDenialKey;
+  if (activeTab === 'activity' && !canViewActivity) setActiveTab('general');
+  const auditHandle = useRef<AuditActivityHandle>(null);
+  const committedAuditContext = useRef<string | null>(null);
+  const auditContext = user && !isLoadingWorkspaces && (!currentWorkspace || activeTab === 'account' || (activeTab === 'activity' && canViewActivity))
+    ? JSON.stringify([user.id, currentWorkspace?.id ?? null, currentWorkspace ? activeTab : 'account', activeTab === 'activity' ? currentWorkspaceRole : null]) : null;
+  useLayoutEffect(() => {
+    committedAuditContext.current = auditContext;
+    return () => { committedAuditContext.current = null; };
+  }, [auditContext]);
+  const auditIsCurrent = () => auditContext !== null && committedAuditContext.current === auditContext;
+  const invalidateAudit = () => { committedAuditContext.current = null; auditHandle.current?.invalidate(); };
+  const selectTab = (tab: typeof activeTab) => {
+    if (tab !== activeTab) invalidateAudit();
+    setActiveTab(tab);
+  };
 
   // Sync workspace name input when switching to a different workspace.
   // We track the last workspace ID in a ref to avoid calling setState in an
@@ -261,6 +281,7 @@ export const Settings: React.FC = () => {
       await memberApi.acceptInvitation(invitationId);
       setUserInvitations((prev) => prev.filter((i) => i.id !== invitationId));
       setSuccessMessage('Invitation accepted! Refreshing workspaces...');
+      invalidateAudit();
       const workspaces = await fetchWorkspaces();
       const joinedWorkspace = workspaces.find(
         (workspace) => workspace.id === invitation?.workspace
@@ -416,6 +437,7 @@ export const Settings: React.FC = () => {
           isOpen={isCreateWsModalOpen}
           onClose={() => setIsCreateWsModalOpen(false)}
         />
+        {user && <AuditActivity ref={auditHandle} key={'account:' + user.id} userId={user.id} workspaceId={null} isCurrent={auditIsCurrent} />}
       </div>
     );
   }
@@ -489,10 +511,10 @@ export const Settings: React.FC = () => {
       {renderUserInvitations()}
 
       {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-800/80 pb-px">
+      <div className="flex items-center gap-2 border-b border-slate-800/80 pb-px overflow-x-auto">
         <button
           type="button"
-          onClick={() => setActiveTab('general')}
+          onClick={() => selectTab('general')}
           className={`flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
             activeTab === 'general'
               ? 'border-indigo-500 text-indigo-400 bg-indigo-500/5'
@@ -505,7 +527,7 @@ export const Settings: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setActiveTab('members')}
+          onClick={() => selectTab('members')}
           className={`flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
             activeTab === 'members'
               ? 'border-indigo-500 text-indigo-400 bg-indigo-500/5'
@@ -519,7 +541,7 @@ export const Settings: React.FC = () => {
         {canManageMembers && (
           <button
             type="button"
-            onClick={() => setActiveTab('invitations')}
+            onClick={() => selectTab('invitations')}
             className={`flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
               activeTab === 'invitations'
                 ? 'border-indigo-500 text-indigo-400 bg-indigo-500/5'
@@ -530,7 +552,13 @@ export const Settings: React.FC = () => {
             <span>Pending Invites ({workspaceInvitations.filter(i => i.status === 'PENDING').length})</span>
           </button>
         )}
+        {canViewActivity && <button type="button" onClick={() => selectTab('activity')} className={'whitespace-nowrap px-4 py-2.5 text-xs font-medium border-b-2 ' + (activeTab === 'activity' ? 'border-indigo-500 text-indigo-400' : 'border-transparent text-slate-400 hover:text-slate-200')}><Clock className="inline w-3.5 h-3.5 mr-2" />Activity</button>}
+        <button type="button" onClick={() => selectTab('account')} className={'whitespace-nowrap px-4 py-2.5 text-xs font-medium border-b-2 ' + (activeTab === 'account' ? 'border-indigo-500 text-indigo-400' : 'border-transparent text-slate-400 hover:text-slate-200')}>Account activity</button>
       </div>
+
+      {auditDenialKey && auditDenied === auditDenialKey && <p role="status" className="text-sm text-amber-300">Workspace activity is unavailable or access has changed.</p>}
+      {activeTab === 'activity' && canViewActivity && user && <AuditActivity ref={auditHandle} key={'workspace:' + user.id + ':' + currentWorkspace.id + ':' + currentWorkspaceRole} userId={user.id} workspaceId={currentWorkspace.id} members={members} isCurrent={auditIsCurrent} onDenied={() => { if (auditIsCurrent()) { invalidateAudit(); setAuditDenied(auditDenialKey); setActiveTab('general'); } }} />}
+      {activeTab === 'account' && user && <AuditActivity ref={auditHandle} key={'account:' + user.id + ':' + currentWorkspace.id} userId={user.id} workspaceId={null} isCurrent={auditIsCurrent} />}
 
       {/* Tab: General Settings */}
       {activeTab === 'general' && (
