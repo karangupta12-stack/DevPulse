@@ -33,6 +33,8 @@ POLICY = {
     'GITHUB_DISCONNECTED': ('WORKSPACE', 'GITHUB', set()),
     'GITHUB_SYNC_STARTED': ('WORKSPACE', 'GITHUB', set()),
     'HEALTH_RECOMPUTED': ('WORKSPACE', 'HEALTH', set()),
+    'DEPLOYMENT_RECORDED': ('WORKSPACE', 'DEPLOYMENT', {'environment', 'status', 'backdated'}),
+    'DEPLOYMENT_DELETED': ('WORKSPACE', 'DEPLOYMENT', {'environment', 'status'}),
 }
 ROLES = {'OWNER', 'ADMIN', 'MEMBER', 'VIEWER'}
 
@@ -67,6 +69,12 @@ def record_audit(*, actor, action, object_id=None, workspace_id=None, project_id
     if set(details) != keys:
         raise ValueError('Invalid audit details.')
     for key, value in details.items():
+        if key == 'environment' and value not in ('DEVELOPMENT', 'STAGING', 'PRODUCTION'):
+            raise ValueError('Invalid deployment environment.')
+        if key == 'status' and value not in ('SUCCESS', 'FAILED', 'ROLLED_BACK'):
+            raise ValueError('Invalid deployment status.')
+        if key == 'backdated' and type(value) is not bool:
+            raise ValueError('Invalid backdated flag.')
         if key.endswith('role') and value not in ROLES:
             raise ValueError('Invalid role.')
         if key == 'target_id':

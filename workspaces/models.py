@@ -380,3 +380,27 @@ class ProjectFile(BaseModel):
 
     def __str__(self):
         return f"{self.project.name} / {self.file_name}"
+
+
+class Deployment(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='deployments')
+    environment = models.CharField(max_length=11, choices=[(v, v) for v in ('DEVELOPMENT', 'STAGING', 'PRODUCTION')])
+    status = models.CharField(max_length=11, choices=[(v, v) for v in ('SUCCESS', 'FAILED', 'ROLLED_BACK')])
+    version = models.CharField(max_length=64)
+    commit_sha = models.CharField(max_length=40, null=True, blank=True)
+    deployed_at = models.DateTimeField(default=timezone.now)
+    notes = models.CharField(max_length=500, blank=True, default='')
+    recorded_by = models.UUIDField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['project', '-deployed_at', '-id'], name='deploy_project_time_idx'),
+            models.Index(fields=['project', 'deployed_at'], condition=models.Q(environment='PRODUCTION', status='SUCCESS'), name='deploy_success_prod_idx'),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValueError('Deployment records are immutable.')
+        return super().save(*args, **kwargs)

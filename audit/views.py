@@ -25,6 +25,14 @@ FIELDS = ('id', 'occurred_at', 'scope', 'workspace_id', 'actor_id', 'project_id'
 PARAMS = {'actor_id', 'action', 'object_type', 'date_from', 'date_to', 'page_size', 'cursor'}
 
 
+def encode_cursor(payload):
+    return signing.dumps(payload, salt='audit.keyset')
+
+
+def decode_cursor(value):
+    return signing.loads(value, salt='audit.keyset', max_age=86400)
+
+
 def filtered_page(queryset, params):
     if set(params) - PARAMS or any(len(params.getlist(key)) != 1 for key in params):
         raise ValidationError('Unsupported or duplicate query parameter.')
@@ -53,7 +61,7 @@ def filtered_page(queryset, params):
                     raise ValueError()
                 queryset = queryset.filter(**{key: params[key]})
         if 'cursor' in params:
-            cursor = signing.loads(params['cursor'], salt='audit.keyset', max_age=86400)
+            cursor = decode_cursor(params['cursor'])
             if not isinstance(cursor, list) or len(cursor) != 2:
                 raise ValueError()
             stamp, pk = datetime.fromisoformat(cursor[0]), UUID(cursor[1])
@@ -67,7 +75,7 @@ def filtered_page(queryset, params):
     if len(rows) > size:
         rows = rows[:size]
         last = rows[-1]
-        next_cursor = signing.dumps([last['occurred_at'].isoformat(), str(last['id'])], salt='audit.keyset')
+        next_cursor = encode_cursor([last['occurred_at'].isoformat(), str(last['id'])])
     return rows, next_cursor
 
 

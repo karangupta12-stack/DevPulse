@@ -30,6 +30,8 @@ class AuditLog(models.Model):
         GITHUB_DISCONNECTED = 'GITHUB_DISCONNECTED'
         GITHUB_SYNC_STARTED = 'GITHUB_SYNC_STARTED'
         HEALTH_RECOMPUTED = 'HEALTH_RECOMPUTED'
+        DEPLOYMENT_RECORDED = 'DEPLOYMENT_RECORDED'
+        DEPLOYMENT_DELETED = 'DEPLOYMENT_DELETED'
 
     class ObjectType(models.TextChoices):
         USER = 'USER'
@@ -43,6 +45,7 @@ class AuditLog(models.Model):
         FILE = 'FILE'
         GITHUB = 'GITHUB'
         HEALTH = 'HEALTH'
+        DEPLOYMENT = 'DEPLOYMENT'
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     occurred_at = models.DateTimeField(default=timezone.now, editable=False)

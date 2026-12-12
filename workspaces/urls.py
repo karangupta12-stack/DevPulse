@@ -29,11 +29,14 @@ from .file_views import (
     ProjectFileListView,
     ProjectFileUploadView,
 )
+from .deployment_views import DeploymentListCreateView, DeploymentDetailView
 
 router = DefaultRouter()
 router.register(r"workspaces", WorkspaceViewSet, basename="workspace")
 
 urlpatterns = [
+    path('projects/<uuid:project_id>/deployments/', DeploymentListCreateView.as_view(), name='project-deployments'),
+    path('projects/<uuid:project_id>/deployments/<uuid:deployment_id>/', DeploymentDetailView.as_view(), name='project-deployment-detail'),
     path("", include(router.urls)),
     path("files/upload/", ProjectFileUploadView.as_view(), name="file-upload"),
     path("projects/<uuid:project_id>/files/", ProjectFileListView.as_view(), name="project-files"),

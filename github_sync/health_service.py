@@ -5,10 +5,11 @@ from datetime import timedelta, timezone as dt_timezone
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, Q
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 
-from workspaces.models import Project, Task
-from .health import GITHUB_TYPES, all_signals_from_counts, detect
+from workspaces.models import Deployment, Project, Task
+from .health import GITHUB_TYPES, all_signals_from_counts, deployment_frequency, detect, weighted_score
 from .models import EngineeringAlert, GitHubCommit, GitHubConnection, GitHubPullRequest, GitHubWorkflowRun, HealthSnapshot
 
 
@@ -79,13 +80,27 @@ def recompute(project_id, *, actor=None, now=None, bypass_cooldown=False, only_i
             "status", "conclusion", "started_at", "ended_at")) if github_ok else []
         commits = list(GitHubCommit.objects.filter(project_id=project_id).values_list("committed_at", flat=True)) if github_ok else []
         result = all_signals_from_counts(counts["total"], counts["current"], counts["historical"], prs, runs, now, github_ok)
+        as_of = now.astimezone(dt_timezone.utc)
+        window_end = as_of.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        window_start = window_end - timedelta(days=30)
+        deployments = Deployment.objects.filter(project_id=project_id).aggregate(
+            total=Count("id"),
+            successful_days=Count(TruncDate("deployed_at", tzinfo=dt_timezone.utc), distinct=True,
+                filter=Q(environment="PRODUCTION", status="SUCCESS",
+                         deployed_at__gte=window_start, deployed_at__lt=window_end,
+                         deployed_at__lte=as_of)))
+        result["signals"]["deploy_frequency"] = deployment_frequency(
+            deployments["total"], deployments["successful_days"], window_start, window_end, as_of)
+        result = weighted_score(result["signals"])
         activity = commits + [stamp for p in prs for stamp in (p["created_at"], p["provider_updated_at"])] + [stamp for r in runs for stamp in (r["started_at"], r["ended_at"])]
         observed, availability = detect(tasks, prs, runs, activity, now, github_ok)
         bucket = now.astimezone(dt_timezone.utc).replace(minute=0, second=0, microsecond=0)
         reasons = {"label": result["label"], "available_weight": result["available_weight"],
                    "insufficient_data": result["insufficient_data"], "detector_availability": availability,
                    "limitations": ["Task completion reflects current task state.",
-                                   "GitHub snapshots are capped and default-branch commits only are synced."]}
+                                   "GitHub snapshots are capped and default-branch commits only are synced.",
+                                   "Changes in available signal weights limit historical score comparability.",
+                                   "Self-reported deployments, privileged backdating and deletion can influence health scores."]}
         snapshot, _ = HealthSnapshot.objects.update_or_create(
             project_id=project_id, hour_bucket=bucket,
             defaults={"score": result["score"], "breakdown": result["signals"],

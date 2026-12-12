@@ -3,7 +3,7 @@
 Task velocity reflects current persisted completion state, not a historical event ledger.
 Reopened and deleted tasks may therefore disappear from historical counts.
 """
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone as dt_timezone
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
@@ -105,11 +105,25 @@ def ci_stability(runs, now, github_available):
                   evidence, f"{successes} successful runs among {len(eligible)} eligible runs.")
 
 
+def deployment_frequency(record_count, successful_days, window_start, window_end, now):
+    evidence = {"successful_production_days": successful_days,
+                "window_start": window_start.isoformat(),
+                "window_end_exclusive": window_end.isoformat(),
+                "as_of": now.isoformat(), "source": "MANUAL"}
+    if not record_count:
+        return signal("deploy_frequency", None, "DEPLOYMENT_TRACKING_NOT_STARTED", evidence,
+                      "No deployments have been recorded manually.")
+    return signal("deploy_frequency", min(100, successful_days * 25), "CALCULATED", evidence,
+                  f"Successful production deployments were recorded manually on {successful_days} UTC days in the last 30 days.")
+
+
 def all_signals(task_count, completions, prs, runs, now, github_available):
+    as_of = now.astimezone(dt_timezone.utc)
+    window_end = as_of.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     signals = {"task_velocity": task_velocity(task_count, completions, now),
                "pr_health": pr_health(prs, now, github_available),
                "ci_stability": ci_stability(runs, now, github_available),
-               "deploy_frequency": signal("deploy_frequency", None, "DEPLOYMENT_DATA_UNAVAILABLE", {}, "Deployment observations are unavailable."),
+               "deploy_frequency": deployment_frequency(0, 0, window_end - timedelta(days=30), window_end, as_of),
                "documentation_coverage": signal("documentation_coverage", None, "DOCUMENTATION_MAPPING_UNAVAILABLE", {}, "API requests have no explicit document mapping.")}
     return weighted_score(signals)
 
