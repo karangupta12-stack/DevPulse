@@ -4,8 +4,8 @@ from uuid import uuid4
 
 from django.core import signing
 from django.core.cache import cache
-from django.db import connection, IntegrityError
-from django.test import TestCase
+from django.db import connection, IntegrityError, OperationalError
+from django.test import TestCase, TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 
@@ -217,7 +217,10 @@ class DeploymentHistoryTests(TestCase):
         self.assertLessEqual(len(captured), 4)
         self.assertNotIn('deployment', ALLOWED_TYPES)
         self.assertFalse(SearchOutboxEvent.objects.exists())
-        self.assertEqual(self.client.post(self.url, BODY, format='json').status_code, 201)
+        created = self.client.post(self.url, BODY, format='json')
+        self.assertEqual(created.status_code, 201)
+        self.assertFalse(SearchOutboxEvent.objects.exists())
+        self.assertEqual(self.client.delete(self.url + created.data['id'] + '/').status_code, 204)
         self.assertFalse(SearchOutboxEvent.objects.exists())
 
     def test_page_cap_and_recorder_query_count_do_not_grow(self):
@@ -242,14 +245,17 @@ class DeploymentHistoryTests(TestCase):
         self.assertEqual(snap.breakdown['deploy_frequency']['evidence']['successful_production_days'], 5)
 
     def test_health_query_count_does_not_grow_with_500_deployments(self):
+        self.create_row()
         recompute(self.project.pk, now=NOW, bypass_cooldown=True)
         with CaptureQueriesContext(connection) as before:
-            recompute(self.project.pk, now=NOW, bypass_cooldown=True)
-        Deployment.objects.bulk_create([Deployment(project=self.project, recorded_by=self.owner.pk, environment='PRODUCTION', status='SUCCESS', version='v', deployed_at=NOW) for _ in range(500)])
+            small, _ = recompute(self.project.pk, now=NOW, bypass_cooldown=True)
+        Deployment.objects.bulk_create([Deployment(project=self.project, recorded_by=self.owner.pk, environment='PRODUCTION', status='SUCCESS', version='v', deployed_at=NOW-timedelta(days=i % 5)) for i in range(500)])
         with CaptureQueriesContext(connection) as after:
             snapshot, _ = recompute(self.project.pk, now=NOW, bypass_cooldown=True)
         self.assertEqual(len(before), len(after))
-        self.assertEqual(snapshot.breakdown['deploy_frequency']['evidence']['successful_production_days'], 1)
+        self.assertLessEqual(len(after), 25)
+        self.assertEqual(small.breakdown['deploy_frequency']['evidence']['successful_production_days'], 1)
+        self.assertEqual(snapshot.breakdown['deploy_frequency']['evidence']['successful_production_days'], 5)
 
     def test_health_utc_window_availability_and_snapshot_lifecycle(self):
         offset_now = NOW.astimezone(tz(timedelta(hours=14)))
@@ -304,3 +310,68 @@ class DeploymentHistoryTests(TestCase):
         self.assertIsNone(last.reasons['label'])
         first.refresh_from_db()
         self.assertEqual(first.reasons['available_weight'], 45)
+
+
+class DeploymentLockTests(TransactionTestCase):
+    def test_cap_project_lock_is_held_through_audit_and_commit(self):
+        cache.clear()
+        owner = User.objects.create_user(email='lock@example.test', name='Owner')
+        workspace = Workspace.objects.create(name='Lock workspace', owner=owner)
+        project = Project.objects.create(workspace=workspace, name='Lock project')
+        Deployment.objects.bulk_create([Deployment(project=project, recorded_by=owner.pk,
+            environment='STAGING', status='FAILED', version='v') for _ in range(1999)])
+        client = APIClient()
+        client.force_authenticate(owner)
+        url = f'/api/projects/{project.pk}/deployments/'
+        # Two live PostgreSQL transactions contend deterministically: NOWAIT avoids
+        # threads, sleeps and scheduling assumptions while exercising a real lock.
+        probe = connection.copy(alias='deployment_lock_probe')
+        stages = []
+        original_commit = connection.commit
+
+        def assert_locked(stage):
+            try:
+                with self.assertRaises(OperationalError) as caught:
+                    with probe.cursor() as cursor:
+                        cursor.execute('SELECT id FROM workspaces_project WHERE id = %s FOR UPDATE NOWAIT', [project.pk])
+                cause = caught.exception.__cause__
+                self.assertEqual(getattr(cause, 'sqlstate', None) or getattr(cause, 'pgcode', None), '55P03')
+                stages.append(stage)
+            finally:
+                probe.rollback()
+
+        def audited(**kwargs):
+            event = record_audit(**kwargs)
+            assert_locked('after audit insert')
+            return event
+
+        def commit():
+            assert_locked('before commit')
+            original_commit()
+
+        try:
+            probe.set_autocommit(False)
+            with CaptureQueriesContext(connection) as captured:
+                with patch('workspaces.deployment_views.record_audit', side_effect=audited), patch.object(connection, 'commit', side_effect=commit):
+                    response = client.post(url, BODY, format='json')
+            self.assertEqual(response.status_code, 201)
+            self.assertEqual(stages, ['after audit insert', 'before commit'])
+            sql = [q['sql'].upper() for q in captured]
+            lock = next(i for i, q in enumerate(sql) if 'FOR UPDATE' in q and 'WORKSPACES_PROJECT' in q)
+            count = next(i for i, q in enumerate(sql) if 'COUNT(' in q and 'WORKSPACES_DEPLOYMENT' in q)
+            insert = next(i for i, q in enumerate(sql) if 'INSERT INTO "WORKSPACES_DEPLOYMENT"' in q)
+            audit = next(i for i, q in enumerate(sql) if 'INSERT INTO "AUDIT_AUDITLOG"' in q)
+            committed = sql.index('COMMIT')
+            self.assertLess(lock, count)
+            self.assertLess(count, insert)
+            self.assertLess(insert, audit)
+            self.assertLess(audit, committed)
+            with probe.cursor() as cursor:
+                cursor.execute('SELECT id FROM workspaces_project WHERE id = %s FOR UPDATE NOWAIT', [project.pk])
+                self.assertEqual(str(cursor.fetchone()[0]), str(project.pk))
+            probe.rollback()
+            rejected = client.post(url, BODY, format='json')
+            self.assertEqual((rejected.status_code, rejected.data['code']), (409, 'DEPLOYMENT_LIMIT_REACHED'))
+            self.assertEqual(Deployment.objects.filter(project=project).count(), 2000)
+        finally:
+            probe.close()
