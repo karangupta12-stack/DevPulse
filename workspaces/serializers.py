@@ -1,5 +1,8 @@
+import logging
+
 from django.contrib.auth import get_user_model
 from django.db import models
+from django.http import Http404
 from rest_framework import serializers
 
 from .models import (
@@ -12,6 +15,7 @@ from .models import (
 )
 
 User = get_user_model()
+logger = logging.getLogger(__name__)
 
 
 class WorkspaceSerializer(serializers.ModelSerializer):
@@ -157,8 +161,8 @@ class TaskSerializer(serializers.ModelSerializer):
         if "view" in self.context and hasattr(self.context["view"], "get_project"):
             try:
                 return self.context["view"].get_project().workspace
-            except Exception:
-                pass
+            except Http404:
+                logger.warning("Task assignee workspace unavailable during project lookup.")
         return None
 
     def __init__(self, *args, **kwargs):

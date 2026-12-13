@@ -1,5 +1,6 @@
 from audit.services import record_audit
 import datetime
+import logging
 from itertools import chain
 from django.db import models, transaction
 from django.db.models import Count, OuterRef, Prefetch, Q, Subquery
@@ -38,6 +39,9 @@ from search.outbox import (
     enqueue_task_delete,
     enqueue_task_upsert,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 def get_workspace_membership(workspace, user):
@@ -227,8 +231,8 @@ class ProjectTaskListCreateView(generics.ListCreateAPIView):
                 project = self.get_project()
                 context["project"] = project
                 context["workspace"] = project.workspace
-            except Exception:
-                pass
+            except Http404:
+                logger.warning("Task serializer context unavailable during project lookup.")
         return context
 
     def perform_create(self, serializer):
@@ -311,8 +315,8 @@ class TaskDetailView(generics.RetrieveUpdateDestroyAPIView):
                 task = self.get_object()
                 context["project"] = task.project
                 context["workspace"] = task.project.workspace
-            except Exception:
-                pass
+            except (Http404, PermissionDenied):
+                logger.warning("Task serializer context unavailable during task access check.")
         return context
 
 
