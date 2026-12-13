@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { Project } from '../types/workspace';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { useAuth } from '../context/AuthContext';
 import type {
   Task,
   TaskStatus,
@@ -31,6 +32,7 @@ import { ApiWorkspace } from './ApiWorkspace';
 import { ProjectFileStorage } from './ProjectFileStorage';
 import { GitHubInsights } from './GitHubInsights';
 import { EngineeringHealth } from './EngineeringHealth';
+import { Deployments, type DeploymentHandle } from './Deployments';
 
 interface TaskBoardProps {
   project: Project;
@@ -79,11 +81,17 @@ const columns: ColumnConfig[] = [
 
 export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBack }) => {
   const { currentWorkspaceRole } = useWorkspace();
+  const { user } = useAuth();
   const canManageTasks =
     currentWorkspaceRole !== null && currentWorkspaceRole !== 'VIEWER';
   const [activeTab, setActiveTab] = useState<
-    'tasks' | 'docs' | 'api' | 'files' | 'insights'
+    'tasks' | 'docs' | 'api' | 'files' | 'insights' | 'deployments'
   >(initialTab ?? 'tasks');
+  const deployments = React.useRef<DeploymentHandle>(null);
+  function selectTab(tab: typeof activeTab) {
+    if (tab !== activeTab) deployments.current?.invalidate();
+    setActiveTab(tab);
+  }
   const [tasks, setTasks] = useState<Task[]>([]);
   const [healthRefresh, setHealthRefresh] = useState(0);
   const [restrictedInsightsProject, setRestrictedInsightsProject] = useState<string | null>(null);
@@ -211,7 +219,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
           <button
             type="button"
             id="back-to-projects-btn"
-            onClick={onBack}
+            onClick={() => { deployments.current?.invalidate(); onBack(); }}
             className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-700/80 transition-colors cursor-pointer"
             title="Back to Projects"
           >
@@ -248,7 +256,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
             <button
               type="button"
               id="project-tab-tasks"
-              onClick={() => setActiveTab('tasks')}
+              onClick={() => selectTab('tasks')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 activeTab === 'tasks'
                   ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30'
@@ -261,7 +269,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
             <button
               type="button"
               id="project-tab-docs"
-              onClick={() => setActiveTab('docs')}
+              onClick={() => selectTab('docs')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 activeTab === 'docs'
                   ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30'
@@ -274,7 +282,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
             <button
               type="button"
               id="project-tab-api"
-              onClick={() => setActiveTab('api')}
+              onClick={() => selectTab('api')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 activeTab === 'api'
                   ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30'
@@ -287,7 +295,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
             <button
               type="button"
               id="project-tab-files"
-              onClick={() => setActiveTab('files')}
+              onClick={() => selectTab('files')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 activeTab === 'files'
                   ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30'
@@ -300,7 +308,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
             <button
               type="button"
               id="project-tab-insights"
-              onClick={() => setActiveTab('insights')}
+              onClick={() => selectTab('insights')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 activeTab === 'insights'
                   ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30'
@@ -310,6 +318,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
               <GitBranch className="w-3.5 h-3.5" />
               <span>Insights</span>
             </button>
+            <button type="button" id="project-tab-deployments" onClick={() => selectTab('deployments')} className={`px-3 py-1.5 rounded-lg text-xs ${activeTab === 'deployments' ? 'bg-indigo-600/20 text-indigo-300' : 'text-slate-400'}`}>Deployments</button>
           </div>
 
           {activeTab === 'tasks' && canManageTasks && (
@@ -326,7 +335,9 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
         </div>
       </div>
 
-      {activeTab === 'docs' ? (
+      {activeTab === 'deployments' ? (
+        <Deployments ref={deployments} key={`${project.id}:${user?.id ?? ''}:${currentWorkspaceRole ?? ''}`} projectId={project.id} role={currentWorkspaceRole} />
+      ) : activeTab === 'docs' ? (
         <ProjectDocs project={project} canEdit={canManageTasks} />
       ) : activeTab === 'api' ? (
         <ApiWorkspace project={project} canEdit={canManageTasks} />

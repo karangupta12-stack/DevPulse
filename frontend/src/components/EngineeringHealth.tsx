@@ -201,10 +201,13 @@ export function EngineeringHealth({ projectId, role, tasks, onOpenTask, onAccess
         </div>
         <div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{keys.map((key) => {
           const item = health.signals[key];
+          const evidence = item?.evidence && typeof item.evidence === 'object' && !Array.isArray(item.evidence) ? item.evidence : null;
           return <div key={key} className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/50 p-3">
             <div className="flex justify-between gap-2 text-sm"><span>{names[key]}{item && ` · ${item.weight}%`}</span><span className="shrink-0 text-slate-300">{item?.available && item.score !== null ? `${item.score} / 100` : 'N/A'}</span></div>
             <p className="mt-1 break-words text-xs text-slate-400">{item?.reason ?? 'Signal data unavailable.'}</p>
-            {item && Object.entries(item.evidence).filter(([, value]) => typeof value === 'number').map(([label, value]) => <p key={label} className="mt-1 text-xs text-slate-500">{label.replaceAll('_', ' ')}: {value}</p>)}
+            {key === 'deploy_frequency' && item?.reason_code === 'DEPLOYMENT_TRACKING_NOT_STARTED' && <p className="mt-1 text-xs text-slate-400">Deployment tracking has not started.</p>}
+            {key === 'deploy_frequency' && evidence?.source === 'MANUAL' && <p className="mt-1 text-xs text-slate-400">Manually recorded deployment data.</p>}
+            {evidence && Object.entries(evidence).filter(([, value]) => typeof value === 'number').map(([label, value]) => <p key={label} className="mt-1 text-xs text-slate-500">{label.replaceAll('_', ' ')}: {value}</p>)}
           </div>;
         })}</div>
       </>}

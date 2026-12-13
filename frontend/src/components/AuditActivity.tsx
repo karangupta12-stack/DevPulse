@@ -33,6 +33,12 @@ function dateError(from: string, to: string): string | null {
 function details(row: AuditRow): string {
   const d = row.details;
   const role = (v: unknown): v is string => typeof v === 'string' && roles.includes(v);
+  if (row.action === 'DEPLOYMENT_RECORDED' || row.action === 'DEPLOYMENT_DELETED') {
+    const environment = typeof d.environment === 'string' && ['DEVELOPMENT', 'STAGING', 'PRODUCTION'].includes(d.environment) ? d.environment : null;
+    const status = typeof d.status === 'string' && ['SUCCESS', 'FAILED', 'ROLLED_BACK'].includes(d.status) ? d.status : null;
+    const backdated = typeof d.backdated === 'boolean' ? (d.backdated ? 'Backdated' : 'Not backdated') : null;
+    return [environment, status, backdated].filter(Boolean).join(' · ') || '—';
+  }
   if ((row.action === 'MEMBER_INVITED' || row.action === 'INVITATION_ACCEPTED') && role(d.role)) return 'Invited as ' + d.role + '.';
   if (row.action === 'MEMBER_ROLE_CHANGED' && role(d.old_role) && role(d.new_role)) return 'Role changed from ' + d.old_role + ' to ' + d.new_role + ': ' + (row.target_name || 'Former member') + '.';
   if (row.action === 'MEMBER_REMOVED' && typeof d.target_id === 'string') return 'Member removed: ' + (row.target_name || 'Former member') + '.';

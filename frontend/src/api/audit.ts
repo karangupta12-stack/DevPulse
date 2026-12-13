@@ -8,12 +8,13 @@ export const actionLabels = {
   TASK_DELETED: 'Task deleted', DOCUMENT_DELETED: 'Document deleted', API_REQUEST_DELETED: 'API request deleted',
   FILE_UPLOADED: 'File uploaded', FILE_DELETED: 'File deleted', GITHUB_CONNECTED: 'GitHub connected',
   GITHUB_DISCONNECTED: 'GitHub disconnected', GITHUB_SYNC_STARTED: 'GitHub sync started', HEALTH_RECOMPUTED: 'Health recalculated',
+  DEPLOYMENT_RECORDED: 'Deployment recorded', DEPLOYMENT_DELETED: 'Deployment deleted',
 } as const;
 export type AuditAction = keyof typeof actionLabels;
 export function isAction(value: string): value is AuditAction { return Object.hasOwn(actionLabels, value); }
 export const workspaceActions = Object.keys(actionLabels).filter(isAction).filter(a => !['LOGIN_SUCCESS', 'LOGIN_FAILED', 'LOGOUT'].includes(a));
 export const authActions: AuditAction[] = ['LOGIN_SUCCESS', 'LOGOUT'];
-export const objectLabels = { USER: 'User', WORKSPACE: 'Workspace', PROJECT: 'Project', INVITATION: 'Invitation', MEMBER: 'Member', TASK: 'Task', DOCUMENT: 'Document', API_REQUEST: 'API request', FILE: 'File', GITHUB: 'GitHub', HEALTH: 'Health' } as const;
+export const objectLabels = { USER: 'User', WORKSPACE: 'Workspace', PROJECT: 'Project', INVITATION: 'Invitation', MEMBER: 'Member', TASK: 'Task', DOCUMENT: 'Document', API_REQUEST: 'API request', FILE: 'File', GITHUB: 'GitHub', HEALTH: 'Health', DEPLOYMENT: 'Deployment' } as const;
 export type ObjectType = keyof typeof objectLabels;
 export function isObjectType(value: string): value is ObjectType { return Object.hasOwn(objectLabels, value); }
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
