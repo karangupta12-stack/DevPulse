@@ -12,9 +12,11 @@ from .models import (
 class GitHubConnectSerializer(serializers.Serializer):
     owner = serializers.CharField(max_length=100)
     repo = serializers.CharField(max_length=100)
-    token = serializers.CharField(write_only=True, trim_whitespace=True)
+    token = serializers.CharField(write_only=True, max_length=255, trim_whitespace=False)
 
     def validate_token(self, value: str) -> str:
+        if not value.isascii() or not value.isprintable():
+            raise serializers.ValidationError("GitHub token must contain printable ASCII only.")
         cleaned = (value or "").strip()
         if not cleaned:
             raise serializers.ValidationError("GitHub token is required.")

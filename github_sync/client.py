@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from datetime import datetime, timezone
 import re
 import time
@@ -10,6 +12,7 @@ import httpx
 GITHUB_API_BASE_URL = "https://api.github.com"
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 10.0
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 5.0
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 PER_PAGE = 100
 
 COMMITS_CAP = 300
@@ -43,7 +46,7 @@ class GitHubRateLimitError(GitHubClientError):
 
     def __init__(self, message: str, retry_after: int | None = None):
         super().__init__(message)
-        self.retry_after = retry_after
+        self.retry_after = min(900, max(1, retry_after if retry_after is not None else 60))
 
 
 class GitHubNotFoundError(GitHubClientError):
@@ -111,6 +114,38 @@ def _parse_retry_after(headers: httpx.Headers) -> int | None:
     return None
 
 
+def _object_list(value, fields):
+    """Validate the types of consumed provider fields; optional fields may be null."""
+    def matches(item, schema):
+        if not isinstance(item, dict):
+            return False
+        for name, expected in schema.items():
+            field = item.get(name)
+            if field is None:
+                continue
+            if isinstance(expected, dict):
+                if not matches(field, expected):
+                    return False
+            elif type(field) is not expected:
+                return False
+        return True
+
+    return isinstance(value, list) and all(matches(item, fields) for item in value)
+
+
+_USER = {"login": str}
+_COMMIT = {"sha": str, "author": _USER, "commit": {
+    "author": {"name": str, "date": str}, "committer": {"date": str}, "message": str,
+}}
+_PR = {"number": int, "user": _USER, "head": {"ref": str, "sha": str},
+       "state": str, "title": str, "created_at": str, "updated_at": str,
+       "closed_at": str, "merged_at": str}
+_REVIEW = {"user": _USER, "state": str, "submitted_at": str}
+_RUN = {"id": int, "name": str, "status": str, "conclusion": str,
+        "run_started_at": str, "created_at": str, "updated_at": str,
+        "head_sha": str, "head_branch": str}
+
+
 class GitHubClient:
     """Bounded, redirect-disabled HTTPX client for api.github.com."""
 
@@ -119,13 +154,13 @@ class GitHubClient:
         token: str,
         *,
         timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
-        transport: httpx.BaseTransport | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
     ):
         self._token = (token or "").strip()
         self._timeout_seconds = timeout_seconds
         self._transport = transport
 
-    def _build_client(self, request_timeout: float) -> httpx.Client:
+    def _build_client(self, request_timeout: float) -> httpx.AsyncClient:
         kwargs: dict[str, Any] = {
             "base_url": GITHUB_API_BASE_URL,
             "follow_redirects": False,
@@ -134,6 +169,7 @@ class GitHubClient:
                 connect=min(DEFAULT_CONNECT_TIMEOUT_SECONDS, request_timeout),
             ),
             "headers": {
+                "Accept-Encoding": "identity",
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
                 "Authorization": f"Bearer {self._token}",
@@ -142,7 +178,7 @@ class GitHubClient:
         }
         if self._transport is not None:
             kwargs["transport"] = self._transport
-        return httpx.Client(**kwargs)
+        return httpx.AsyncClient(**kwargs)
 
     def _effective_timeout(self, deadline_monotonic: float | None) -> float:
         if deadline_monotonic is None:
@@ -162,18 +198,40 @@ class GitHubClient:
         deadline_monotonic: float | None = None,
     ) -> Any:
         timeout = self._effective_timeout(deadline_monotonic)
+        async def read_body():
+            async with asyncio.timeout(timeout), self._build_client(timeout) as client:
+                async with client.stream("GET", path, params=params) as response:
+                    self._check_status(response, resource_label, required_permission)
+                    # Identity encoding makes the wire and decoded bounds identical.
+                    if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                        raise GitHubClientError("Unexpected GitHub response encoding.")
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
+                            raise GitHubClientError("GitHub response exceeded the size limit.")
+                        body.extend(chunk)
+                    return body
+
         try:
-            with self._build_client(timeout) as client:
-                response = client.get(path, params=params)
-        except httpx.TimeoutException as exc:
+            body = asyncio.run(read_body())
+        except (TimeoutError, httpx.TimeoutException):
             raise GitHubTimeoutError(
                 f"GitHub API request timed out while fetching {resource_label}."
-            ) from exc
-        except httpx.HTTPError as exc:
+            ) from None
+        except httpx.HTTPError:
             raise GitHubClientError(
                 f"Network error while fetching {resource_label} from GitHub."
-            ) from exc
+            ) from None
 
+        try:
+            return json.loads(body)
+        except (ValueError, RecursionError):
+            raise GitHubClientError(
+                f"Invalid JSON response from GitHub while fetching {resource_label}."
+            ) from None
+
+    @staticmethod
+    def _check_status(response, resource_label, required_permission):
         status_code = response.status_code
         if status_code in (301, 302, 307, 308):
             raise GitHubRepoMovedError("Repository moved or renamed.")
@@ -198,13 +256,6 @@ class GitHubClient:
             raise GitHubClientError(
                 f"GitHub API returned HTTP {status_code} while fetching {resource_label}."
             )
-
-        try:
-            return response.json()
-        except ValueError as exc:
-            raise GitHubClientError(
-                f"Invalid JSON response from GitHub while fetching {resource_label}."
-            ) from exc
 
     def validate_repo(self, owner: str, repo: str) -> dict[str, Any]:
         owner, repo = validate_owner_repo(owner, repo)
@@ -238,7 +289,7 @@ class GitHubClient:
                 required_permission="Contents",
                 deadline_monotonic=deadline_monotonic,
             )
-            if not isinstance(payload, list):
+            if not _object_list(payload, _COMMIT):
                 raise GitHubClientError("Unexpected response format while fetching commits.")
             if not payload:
                 break
@@ -277,7 +328,7 @@ class GitHubClient:
                 required_permission="Pull requests",
                 deadline_monotonic=deadline_monotonic,
             )
-            if not isinstance(payload, list):
+            if not _object_list(payload, _PR):
                 raise GitHubClientError("Unexpected response format while fetching pull requests.")
             if not payload:
                 break
@@ -312,7 +363,7 @@ class GitHubClient:
             required_permission="Pull requests",
             deadline_monotonic=deadline_monotonic,
         )
-        if not isinstance(open_payload, list):
+        if not _object_list(open_payload, _PR):
             raise GitHubClientError("Unexpected response format while fetching open pull requests.")
         for item in open_payload[:OPEN_PRS_CAP]:
             number = item.get("number")
@@ -337,9 +388,9 @@ class GitHubClient:
             required_permission="Pull requests",
             deadline_monotonic=deadline_monotonic,
         )
-        if not isinstance(payload, list):
+        if not _object_list(payload, _REVIEW):
             raise GitHubClientError("Unexpected response format while fetching pull request reviews.")
-        return payload
+        return payload[:PER_PAGE]
 
     def fetch_workflow_runs(
         self,
@@ -362,7 +413,7 @@ class GitHubClient:
                 required_permission="Actions",
                 deadline_monotonic=deadline_monotonic,
             )
-            if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+            if not isinstance(payload, dict) or not _object_list(payload.get("workflow_runs"), _RUN):
                 raise GitHubClientError("Unexpected response format while fetching workflow runs.")
             runs = payload["workflow_runs"]
             if not runs:

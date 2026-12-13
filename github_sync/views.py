@@ -3,13 +3,12 @@ from django.db import transaction
 from django.utils import timezone
 from django.http import Http404
 from rest_framework import generics, permissions, status
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from workspaces.models import Project, WorkspaceMembership
-from workspaces.views import get_workspace_membership
 
 from .client import (
     GitHubAuthError,
@@ -50,7 +49,23 @@ class GitHubPagination(PageNumberPagination):
     max_page_size = 100
 
 
-def _get_project_and_membership(project_id, user, *, require_admin: bool = False):
+    def paginate_queryset(self, queryset, request, view=None):
+        params = request.query_params
+        allowed = {"page", "page_size"} | getattr(view, "filter_params", set())
+        if any(key not in allowed or len(values) != 1 for key, values in params.lists()):
+            raise ValidationError("Unknown or duplicate query parameter.")
+        for key, limit in (("page", 2147483647), ("page_size", self.max_page_size)):
+            if key in params:
+                value = params[key]
+                if not value.isascii() or not value.isdecimal() or len(value) > 10 or not 1 <= int(value) <= limit:
+                    raise ValidationError("Invalid pagination.")
+        try:
+            return super().paginate_queryset(queryset, request, view)
+        except NotFound:
+            raise ValidationError("Invalid pagination.") from None
+
+
+def _get_project(project_id, user, *, require_admin: bool = False):
     project = (
         Project.objects.select_related("workspace")
         .filter(id=project_id)
@@ -58,22 +73,26 @@ def _get_project_and_membership(project_id, user, *, require_admin: bool = False
     )
     if project is None:
         raise Http404("Project not found.")
-    membership = get_workspace_membership(project.workspace, user)
-    if require_admin and membership.role not in (
+    role = WorkspaceMembership.objects.filter(workspace_id=project.workspace_id, user=user).values_list("role", flat=True).first()
+    if role is None:
+        if project.workspace.owner_id != user.pk:
+            raise Http404("Project not found.")
+        role = WorkspaceMembership.RoleChoices.OWNER
+    if require_admin and role not in (
         WorkspaceMembership.RoleChoices.OWNER,
         WorkspaceMembership.RoleChoices.ADMIN,
     ):
         raise PermissionDenied(
             "Only workspace Owner or Admin can manage GitHub integration."
         )
-    return project, membership
+    return project
 
 
 class GitHubConnectionView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, project_id):
-        project, _ = _get_project_and_membership(project_id, request.user)
+        project = _get_project(project_id, request.user)
         connection = GitHubConnection.objects.filter(project=project).first()
         if connection is None or not connection.encrypted_token:
             return Response({"connected": False}, status=status.HTTP_200_OK)
@@ -81,7 +100,7 @@ class GitHubConnectionView(APIView):
         return Response({"connected": True, **data}, status=status.HTTP_200_OK)
 
     def post(self, request, project_id):
-        project, _ = _get_project_and_membership(
+        project = _get_project(
             project_id, request.user, require_admin=True
         )
         serializer = GitHubConnectSerializer(data=request.data)
@@ -100,6 +119,7 @@ class GitHubConnectionView(APIView):
             return Response(
                 {"detail": str(exc)},
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(exc.retry_after)},
             )
         except GitHubTimeoutError as exc:
             return Response(
@@ -172,7 +192,7 @@ class GitHubConnectionView(APIView):
         )
 
     def delete(self, request, project_id):
-        project, _ = _get_project_and_membership(
+        project = _get_project(
             project_id, request.user, require_admin=True
         )
         with transaction.atomic():
@@ -194,7 +214,7 @@ class GitHubSyncView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, project_id):
-        project, _ = _get_project_and_membership(
+        project = _get_project(
             project_id, request.user, require_admin=True
         )
         try:
@@ -204,6 +224,8 @@ class GitHubSyncView(APIView):
         except SyncAlreadyRunningError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
 
+        if result.retry_after is not None:
+            return Response(result.to_dict(), status=429, headers={"Retry-After": str(result.retry_after)})
         http_status = (
             status.HTTP_502_BAD_GATEWAY
             if result.status == GitHubConnection.SyncStatus.FAILED
@@ -220,7 +242,7 @@ class GitHubCommitListView(generics.ListAPIView):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return GitHubCommit.objects.none()
-        project, _ = _get_project_and_membership(
+        project = _get_project(
             self.kwargs["project_id"], self.request.user
         )
         return GitHubCommit.objects.filter(project=project).order_by(
@@ -230,31 +252,35 @@ class GitHubCommitListView(generics.ListAPIView):
 
 class GitHubPullRequestListView(generics.ListAPIView):
     permission_classes = [permissions.IsAuthenticated]
+    filter_params = {"state"}
     serializer_class = GitHubPullRequestSerializer
     pagination_class = GitHubPagination
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return GitHubPullRequest.objects.none()
-        project, _ = _get_project_and_membership(
+        project = _get_project(
             self.kwargs["project_id"], self.request.user
         )
         qs = GitHubPullRequest.objects.filter(project=project)
         state = self.request.query_params.get("state")
-        if state in ("open", "closed"):
+        if state is not None:
+            if state not in ("open", "closed"):
+                raise ValidationError("Invalid pull request state.")
             qs = qs.filter(state=state)
         return qs.order_by("-created_at", "-number")
 
 
 class GitHubWorkflowRunListView(generics.ListAPIView):
     permission_classes = [permissions.IsAuthenticated]
+    filter_params = {"status"}
     serializer_class = GitHubWorkflowRunSerializer
     pagination_class = GitHubPagination
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return GitHubWorkflowRun.objects.none()
-        project, _ = _get_project_and_membership(
+        project = _get_project(
             self.kwargs["project_id"], self.request.user
         )
         qs = GitHubWorkflowRun.objects.filter(project=project)

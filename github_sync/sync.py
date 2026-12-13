@@ -3,15 +3,13 @@ from __future__ import annotations
 from audit.services import record_audit
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 import logging
 import time
 from typing import Any
 import uuid
 
-from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.utils import DatabaseError
 from django.db.models import Q
 from django.utils import timezone
 from workspaces.models import Project
@@ -21,6 +19,7 @@ from .client import (
     OPEN_PR_REVIEWS_CAP,
     GitHubClient,
     GitHubClientError,
+    GitHubRateLimitError,
     parse_github_datetime,
 )
 from .crypto import TokenEncryptionError, decrypt_token
@@ -43,6 +42,10 @@ class GitHubNotConnectedError(Exception):
     """Raised when a project has no active GitHub connection."""
 
 
+class SyncLeaseLost(Exception):
+    """Fetched data belongs to an expired or replaced lease."""
+
+
 class SyncAlreadyRunningError(Exception):
     """Raised when another sync holds an active lease for the project."""
 
@@ -62,6 +65,13 @@ class SyncResult:
     pull_requests: ResourceSyncCounts = field(default_factory=ResourceSyncCounts)
     workflow_runs: ResourceSyncCounts = field(default_factory=ResourceSyncCounts)
     resource_errors: dict[str, str] = field(default_factory=dict)
+
+    retry_after: int | None = None
+
+    def resource_failure(self, name, exc):
+        self.resource_errors[name] = str(exc)
+        if isinstance(exc, GitHubRateLimitError):
+            self.retry_after = max(self.retry_after or 0, exc.retry_after)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -395,8 +405,6 @@ def sync_project_github(
     if connection is None or not connection.encrypted_token:
         raise GitHubNotConnectedError("GitHub repository is not connected for this project.")
 
-    now = timezone.now()
-    lease_until = now + timedelta(seconds=SYNC_LOCK_LEASE_SECONDS)
     lock_token = uuid.uuid4()
 
     with transaction.atomic():
@@ -404,6 +412,8 @@ def sync_project_github(
         connection = GitHubConnection.objects.filter(pk=connection.pk).first()
         if connection is None or not connection.encrypted_token:
             raise GitHubNotConnectedError("GitHub repository is not connected for this project.")
+        now = timezone.now()
+        lease_until = now + timedelta(seconds=SYNC_LOCK_LEASE_SECONDS)
         acquired = (
             GitHubConnection.objects.filter(pk=connection.pk)
             .filter(Q(sync_lock_until__isnull=True) | Q(sync_lock_until__lte=now))
@@ -421,17 +431,26 @@ def sync_project_github(
     succeeded_resources = 0
     failed_resources = 0
 
-    try:
-        try:
-            token = decrypt_token(connection.encrypted_token)
-        except TokenEncryptionError as exc:
-            result.error = str(exc)
-            GitHubConnection.objects.filter(pk=connection.pk).update(
-                last_sync_status=GitHubConnection.SyncStatus.FAILED,
-                last_sync_error=result.error,
-            )
-            return result
+    # Reconfiguration saves updated_at; lease and status updates do not.
+    generation = GitHubConnection.objects.filter(
+        pk=connection.pk, project=project, owner=connection.owner, repo=connection.repo,
+        updated_at=connection.updated_at, sync_lock_token=lock_token,
+    )
 
+    def lock_generation():
+        Project.objects.select_for_update().filter(pk=project.pk).exists()
+        if not generation.select_for_update().filter(sync_lock_until__gt=timezone.now()).exists():
+            raise SyncLeaseLost
+
+    def finalize(**fields):
+        if not generation.filter(sync_lock_until__gt=timezone.now()).update(
+            sync_lock_token=None, sync_lock_until=None, **fields
+        ):
+            raise SyncLeaseLost
+
+    raw_commits = raw_prs = raw_runs = None
+    try:
+        token = decrypt_token(connection.encrypted_token)
         client = GitHubClient(
             token,
             timeout_seconds=request_timeout_seconds,
@@ -448,11 +467,10 @@ def sync_project_github(
                 since,
                 deadline_monotonic=deadline,
             )
-            result.commits = _persist_commits(project, raw_commits)
             succeeded_resources += 1
         except GitHubClientError as exc:
             failed_resources += 1
-            result.resource_errors["commits"] = str(exc)
+            result.resource_failure("commits", exc)
 
         # 2. Pull requests (+ bounded open PR reviews)
         try:
@@ -469,7 +487,7 @@ def sync_project_github(
             ]
             open_prs.sort(
                 key=lambda pr: parse_github_datetime(pr.get("created_at"))
-                or datetime.max.replace(tzinfo=timezone.utc)
+                or datetime.max.replace(tzinfo=UTC)
             )
             review_dates_by_number: dict[int, datetime | None] = {}
             for pr in open_prs[:OPEN_PR_REVIEWS_CAP]:
@@ -486,16 +504,13 @@ def sync_project_github(
                         reviews, pr_author
                     )
                 except GitHubClientError as exc:
-                    result.resource_errors["pull_request_reviews"] = str(exc)
+                    result.resource_failure("pull_request_reviews", exc)
                     break
 
-            result.pull_requests = _persist_pull_requests(
-                project, raw_prs, review_dates_by_number
-            )
             succeeded_resources += 1
         except GitHubClientError as exc:
             failed_resources += 1
-            result.resource_errors["pull_requests"] = str(exc)
+            result.resource_failure("pull_requests", exc)
 
         # 3. Workflow runs
         try:
@@ -505,24 +520,10 @@ def sync_project_github(
                 since,
                 deadline_monotonic=deadline,
             )
-            result.workflow_runs = _persist_workflow_runs(project, raw_runs)
             succeeded_resources += 1
         except GitHubClientError as exc:
             failed_resources += 1
-            result.resource_errors["workflow_runs"] = str(exc)
-
-        try:
-            recompute_task_github_links(project)
-        except (DatabaseError, ValidationError):
-            logger.exception("Failed to recompute GitHub task links for project %s.", project.pk)
-            result.status = GitHubConnection.SyncStatus.FAILED
-            result.error = "Unable to update GitHub task references."
-            result.last_synced_at = connection.last_synced_at
-            GitHubConnection.objects.filter(pk=connection.pk).update(
-                last_sync_status=result.status,
-                last_sync_error=result.error,
-            )
-            return result
+            result.resource_failure("workflow_runs", exc)
 
         has_partial_review_error = "pull_request_reviews" in result.resource_errors
         if failed_resources == 0 and not has_partial_review_error:
@@ -549,20 +550,33 @@ def sync_project_github(
                          "last_sync_error": result.error, "last_synced_at": synced_at}
         if result.status == GitHubConnection.SyncStatus.SUCCESS:
             update_fields["last_successful_synced_at"] = synced_at
-        GitHubConnection.objects.filter(pk=connection.pk).update(**update_fields)
-        return result
-    finally:
-        # Release lock only if our lock_token is still the active holder.
-        GitHubConnection.objects.filter(
-            pk=connection.pk,
-            sync_lock_token=lock_token,
-        ).update(
-            sync_lock_until=None,
-            sync_lock_token=None,
-        )
-        if result.status == GitHubConnection.SyncStatus.SUCCESS:
-            try:
-                from .health_service import recompute
-                recompute(project.pk, bypass_cooldown=True)
-            except Exception:
-                logger.error("Health recompute failed after successful sync for project %s.", project.pk)
+        # No network I/O inside the transaction. The project and connection
+        # locks fence every persistence step, including task links and status.
+        with transaction.atomic():
+            lock_generation()
+            if raw_commits is not None:
+                result.commits = _persist_commits(project, raw_commits)
+            if raw_prs is not None and "pull_requests" not in result.resource_errors:
+                result.pull_requests = _persist_pull_requests(project, raw_prs, review_dates_by_number)
+            if raw_runs is not None:
+                result.workflow_runs = _persist_workflow_runs(project, raw_runs)
+            recompute_task_github_links(project)
+            finalize(**update_fields)
+    except SyncLeaseLost:
+        return SyncResult(status=GitHubConnection.SyncStatus.FAILED, error="GitHub sync lease lost.")
+    except Exception as exc:
+        message = str(exc) if isinstance(exc, TokenEncryptionError) else "GitHub sync could not be completed."
+        result = SyncResult(status=GitHubConnection.SyncStatus.FAILED, error=message)
+        try:
+            with transaction.atomic():
+                lock_generation()
+                finalize(last_sync_status=result.status, last_sync_error=message)
+        except SyncLeaseLost:
+            return SyncResult(status=GitHubConnection.SyncStatus.FAILED, error="GitHub sync lease lost.")
+    if result.status == GitHubConnection.SyncStatus.SUCCESS:
+        try:
+            from .health_service import recompute
+            recompute(project.pk, bypass_cooldown=True)
+        except Exception:
+            logger.error("Health recompute failed after successful sync for project %s.", project.pk)
+    return result

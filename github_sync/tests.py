@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone as dt_timezone
+import asyncio
 import json
 from unittest.mock import patch
 import uuid
@@ -22,6 +23,8 @@ from .client import (
     OPEN_PR_REVIEWS_CAP,
     WORKFLOW_RUNS_CAP,
     GitHubClient,
+    GitHubClientError,
+    GitHubTimeoutError,
     GitHubPermissionError,
     GitHubRateLimitError,
     GitHubRepoMovedError,
@@ -80,6 +83,36 @@ class TokenEncryptionTests(TestCase):
 
 
 class GitHubClientTests(TestCase):
+    def test_response_size_limit(self):
+        async def chunks():
+            yield b" " * 24
+            yield b" " * 24
+            self.fail("Read beyond the response limit")
+
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, content=chunks()))
+        client = GitHubClient("fixture", transport=transport)
+        with patch("github_sync.client.MAX_RESPONSE_BYTES", 32):
+            with self.assertRaisesRegex(GitHubClientError, "size limit"):
+                client.validate_repo("org", "repo")
+
+    def test_slow_body_deadline(self):
+        async def chunks():
+            yield b" "
+            await asyncio.Event().wait()
+
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, content=chunks()))
+        client = GitHubClient("fixture", transport=transport, timeout_seconds=0.05)
+        with self.assertRaises(GitHubTimeoutError):
+            client.validate_repo("org", "repo")
+
+    def test_malformed_list_elements(self):
+        for element in (None, {"commit": {"author": []}}):
+            with self.subTest(element=element):
+                transport = httpx.MockTransport(lambda _: httpx.Response(200, json=[element]))
+                client = GitHubClient("fixture", transport=transport)
+                with self.assertRaisesRegex(GitHubClientError, "Unexpected response format"):
+                    client.fetch_commits("org", "repo", timezone.now())
+
     def test_owner_repo_validation(self):
         self.assertEqual(validate_owner_repo("octocat", "hello-world.py"), ("octocat", "hello-world.py"))
         for bad_owner, bad_repo in [
@@ -178,6 +211,73 @@ class GitHubIntegrationAPITests(TestCase):
             "project-github-sync",
             kwargs={"project_id": project_id or self.project.id},
         )
+
+    def test_private_project_lookup_is_read_only_and_indistinguishable(self):
+        membership = WorkspaceMembership.objects.filter(workspace=self.workspace, user=self.owner)
+        membership.delete()
+        self.client.force_authenticate(self.outsider)
+        existing = self.client.get(self._connect_url())
+        missing = self.client.get(self._connect_url(uuid.uuid4()))
+        self.assertEqual((existing.status_code, missing.status_code), (404, 404))
+        self.assertEqual(existing.json(), missing.json())
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.get(self._connect_url()).status_code, 200)
+        self.assertFalse(membership.exists())
+
+    def test_invalid_tokens_rejected_before_client(self):
+        self.client.force_authenticate(self.owner)
+        with patch("github_sync.views.GitHubClient") as client:
+            for value in ("a" * 256, "caf\u00e9", "abc\n"):
+                response = self.client.post(self._connect_url(), {"owner": "org", "repo": "repo", "token": value}, format="json")
+                self.assertEqual(response.status_code, 400)
+            client.assert_not_called()
+
+    def test_pr_query_validation(self):
+        self.client.force_authenticate(self.owner)
+        url = reverse("project-github-pull-requests", kwargs={"project_id": self.project.pk})
+        for query in ("state=invalid", "state=open&state=closed", "sort=title", "page=-1", "page=2", "page_size=101"):
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get(f"{url}?{query}").status_code, 400)
+
+    def test_bounded_upstream_retry_after(self):
+        self.client.force_authenticate(self.owner)
+        with patch.object(GitHubClient, "validate_repo", side_effect=GitHubRateLimitError("Rate limited", 5000)):
+            response = self.client.post(self._connect_url(), {"owner": "org", "repo": "repo", "token": "fixture"}, format="json")
+        self.assertEqual((response.status_code, response["Retry-After"]), (429, "900"))
+
+    def test_lease_or_generation_loss_discards_fetched_results(self):
+        conn = GitHubConnection.objects.create(project=self.project, owner="org", repo="repo", encrypted_token=encrypt_token("fixture"))
+        replacement = uuid.uuid4()
+        data = [{"sha": "a" * 40, "commit": {"author": {"date": timezone.now().isoformat()}}}]
+        for changes in ({"sync_lock_token": replacement}, {"repo": "new"}):
+            with self.subTest(fields=list(changes)):
+                def replace_connection(*args, **kwargs):
+                    GitHubConnection.objects.filter(pk=conn.pk).update(**changes)
+                    return []
+
+                with patch.object(GitHubClient, "fetch_commits", return_value=data), patch.object(
+                    GitHubClient, "fetch_pull_requests", return_value=[]
+                ), patch.object(GitHubClient, "fetch_workflow_runs", side_effect=replace_connection):
+                    result = sync_project_github(self.project)
+                conn.refresh_from_db()
+                self.assertEqual(result.status, "FAILED")
+                self.assertEqual(conn.last_sync_status, "RUNNING")
+                self.assertFalse(GitHubCommit.objects.filter(project=self.project).exists())
+                self.assertIsNotNone(conn.sync_lock_token)
+                if "sync_lock_token" in changes:
+                    self.assertEqual(conn.sync_lock_token, replacement)
+                GitHubConnection.objects.filter(pk=conn.pk).update(sync_lock_until=None)
+
+    def test_unexpected_sync_failure_finalizes_owner_lease(self):
+        conn = GitHubConnection.objects.create(project=self.project, owner="org", repo="repo", encrypted_token=encrypt_token("fixture"))
+        with patch.object(GitHubClient, "fetch_commits", side_effect=RuntimeError("internal diagnostic")):
+            result = sync_project_github(self.project)
+        conn.refresh_from_db()
+        self.assertEqual(result.status, conn.last_sync_status)
+        self.assertEqual(conn.last_sync_status, "FAILED")
+        self.assertIsNone(conn.sync_lock_token)
+        self.assertIsNone(conn.sync_lock_until)
+        self.assertNotIn("internal diagnostic", conn.last_sync_error)
 
     def test_rbac_permissions_and_cross_workspace_isolation(self):
         raw_token = "ghp_secret_token_9876"
