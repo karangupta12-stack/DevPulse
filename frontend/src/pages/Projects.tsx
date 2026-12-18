@@ -10,6 +10,8 @@ import {
   Search,
 } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { useAuth } from '../context/AuthContext';
+import { AnalyticsPanel, type AnalyticsHandle } from '../components/AnalyticsPanel';
 import { ProjectCard } from '../components/ProjectCard';
 import { ProjectModal } from '../components/ProjectModal';
 import { CreateWorkspaceModal } from '../components/CreateWorkspaceModal';
@@ -19,6 +21,9 @@ import * as projectApi from '../api/projects';
 
 export const Projects: React.FC = () => {
   const location = useLocation();
+  const { user } = useAuth();
+  const analytics = React.useRef<AnalyticsHandle>(null);
+  const [showAnalytics, setShowAnalytics] = useState(false);
   const locationState = location.state as {
     notificationProjectId?: string;
     searchProjectId?: string;
@@ -134,8 +139,12 @@ export const Projects: React.FC = () => {
     );
   });
 
+  if (showAnalytics && currentWorkspace && !selectedProject) {
+    return <div className="space-y-6"><button type="button" className="text-sm text-indigo-300" onClick={() => { analytics.current?.invalidate(); setShowAnalytics(false); }}>Back to projects</button><AnalyticsPanel ref={analytics} key={`workspace:${currentWorkspace.id}:${user?.id ?? ''}:${currentWorkspaceRole ?? ''}`} scope="workspace" id={currentWorkspace.id} userId={user?.id ?? ''} role={currentWorkspaceRole} /></div>;
+  }
+
   // If viewing a project's task board
-  if (selectedProject) {
+  if (selectedProject && selectedProject.workspace === currentWorkspace?.id) {
     return (
       <TaskBoard
         project={selectedProject}
@@ -147,6 +156,7 @@ export const Projects: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {currentWorkspace && <button type="button" className="rounded-xl border border-slate-700 px-4 py-2 text-sm text-indigo-300 hover:bg-slate-800" onClick={() => setShowAnalytics(true)}>Workspace analytics</button>}
       {/* Global Error Banner */}
       {(workspaceError || projectError) && (
         <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center gap-3 text-xs text-rose-400">

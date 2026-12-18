@@ -11,6 +11,7 @@ import type { WorkspaceRole } from '../types/membership';
 import * as workspaceApi from '../api/workspaces';
 import * as memberApi from '../api/members';
 import { useAuth } from './AuthContext';
+import { invalidateAnalyticsRequests } from '../api/analytics';
 
 interface WorkspaceContextType {
   workspaces: Workspace[];
@@ -185,6 +186,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   const switchWorkspace = (workspaceId: string) => {
     const target = workspaces.find((ws) => ws.id === workspaceId);
     if (target) {
+      if (target.id !== currentWorkspace?.id) invalidateAnalyticsRequests();
       setActiveWorkspace(target);
     }
   };

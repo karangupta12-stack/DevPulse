@@ -12,7 +12,7 @@ function retryAfter(value: unknown) {
   const text = String(value ?? '').trim();
   if (/^\d+$/.test(text)) {
     const seconds = Number(text);
-    return Number.isSafeInteger(seconds * 1000) ? Math.min(900, Math.max(1, seconds)) : 60;
+    return Math.min(86400, Math.max(1, seconds));
   }
   // Normalize the three HTTP-date forms to IMF-fixdate and round-trip to
   // reject invalid calendar dates, weekday mismatches and permissive JS parses.
@@ -29,7 +29,7 @@ function retryAfter(value: unknown) {
   }
   const stamp = Date.parse(canonical);
   if (!Number.isFinite(stamp) || new Date(stamp).toUTCString() !== canonical) return 60;
-  return Math.min(900, Math.max(1, Math.ceil((stamp - Date.now()) / 1000)));
+  return Math.min(86400, Math.max(1, Math.ceil((stamp - Date.now()) / 1000)));
 }
 export interface DeploymentHandle { invalidate(): void }
 interface Props { projectId: string; role: WorkspaceRole | null }

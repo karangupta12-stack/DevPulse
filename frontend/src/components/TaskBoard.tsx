@@ -33,6 +33,7 @@ import { ProjectFileStorage } from './ProjectFileStorage';
 import { GitHubInsights } from './GitHubInsights';
 import { EngineeringHealth } from './EngineeringHealth';
 import { Deployments, type DeploymentHandle } from './Deployments';
+import { AnalyticsPanel, type AnalyticsHandle } from './AnalyticsPanel';
 
 interface TaskBoardProps {
   project: Project;
@@ -85,11 +86,12 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
   const canManageTasks =
     currentWorkspaceRole !== null && currentWorkspaceRole !== 'VIEWER';
   const [activeTab, setActiveTab] = useState<
-    'tasks' | 'docs' | 'api' | 'files' | 'insights' | 'deployments'
+    'tasks' | 'docs' | 'api' | 'files' | 'insights' | 'deployments' | 'analytics'
   >(initialTab ?? 'tasks');
   const deployments = React.useRef<DeploymentHandle>(null);
+  const analytics = React.useRef<AnalyticsHandle>(null);
   function selectTab(tab: typeof activeTab) {
-    if (tab !== activeTab) deployments.current?.invalidate();
+    if (tab !== activeTab) { deployments.current?.invalidate(); analytics.current?.invalidate(); }
     setActiveTab(tab);
   }
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -219,7 +221,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
           <button
             type="button"
             id="back-to-projects-btn"
-            onClick={() => { deployments.current?.invalidate(); onBack(); }}
+            onClick={() => { deployments.current?.invalidate(); analytics.current?.invalidate(); onBack(); }}
             className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-700/80 transition-colors cursor-pointer"
             title="Back to Projects"
           >
@@ -318,6 +320,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
               <GitBranch className="w-3.5 h-3.5" />
               <span>Insights</span>
             </button>
+            <button type="button" id="project-tab-analytics" onClick={() => selectTab('analytics')} className={`px-3 py-1.5 rounded-lg text-xs ${activeTab === 'analytics' ? 'bg-indigo-600/20 text-indigo-300' : 'text-slate-400'}`}>Analytics</button>
             <button type="button" id="project-tab-deployments" onClick={() => selectTab('deployments')} className={`px-3 py-1.5 rounded-lg text-xs ${activeTab === 'deployments' ? 'bg-indigo-600/20 text-indigo-300' : 'text-slate-400'}`}>Deployments</button>
           </div>
 
@@ -335,7 +338,9 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
         </div>
       </div>
 
-      {activeTab === 'deployments' ? (
+      {activeTab === 'analytics' ? (
+        <AnalyticsPanel ref={analytics} key={`project:${project.id}:${user?.id ?? ''}:${currentWorkspaceRole ?? ''}`} scope="project" id={project.id} userId={user?.id ?? ''} role={currentWorkspaceRole} />
+      ) : activeTab === 'deployments' ? (
         <Deployments ref={deployments} key={`${project.id}:${user?.id ?? ''}:${currentWorkspaceRole ?? ''}`} projectId={project.id} role={currentWorkspaceRole} />
       ) : activeTab === 'docs' ? (
         <ProjectDocs project={project} canEdit={canManageTasks} />

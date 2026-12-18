@@ -11,10 +11,19 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { invalidateAnalyticsRequests } from '../api/analytics';
 import { WorkspaceSwitcher } from './WorkspaceSwitcher';
 import { CreateWorkspaceModal } from './CreateWorkspaceModal';
 import { NotificationBell } from './NotificationBell';
 import { GlobalSearchModal } from './GlobalSearchModal';
+
+function invalidateForNavigation(event: React.MouseEvent<HTMLAnchorElement>, destination: string, currentPath: string) {
+  if (destination !== currentPath && !event.defaultPrevented && event.button === 0 &&
+      !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey &&
+      (!event.currentTarget.target || event.currentTarget.target.toLowerCase() === '_self')) {
+    invalidateAnalyticsRequests();
+  }
+}
 
 export const AppLayout: React.FC = () => {
   const { user, logout } = useAuth();
@@ -26,6 +35,7 @@ export const AppLayout: React.FC = () => {
   const [isCreateWsModalOpen, setIsCreateWsModalOpen] = useState<boolean>(false);
 
   const handleLogout = async () => {
+    invalidateAnalyticsRequests();
     setIsLoggingOut(true);
     try {
       await logout();
@@ -104,6 +114,7 @@ export const AppLayout: React.FC = () => {
               <Link
                 key={item.id}
                 to={item.path}
+                onClick={(event) => invalidateForNavigation(event, item.path, location.pathname)}
                 id={`sidebar-nav-${item.id}`}
                 className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-medium rounded-lg transition-colors text-left cursor-pointer ${
                   item.active
@@ -149,6 +160,7 @@ export const AppLayout: React.FC = () => {
             <div className="flex items-center gap-2 text-xs text-slate-400">
               <Link
                 to="/dashboard"
+                onClick={(event) => invalidateForNavigation(event, '/dashboard', location.pathname)}
                 className="hover:text-slate-200 transition-colors"
               >
                 DevPulse
