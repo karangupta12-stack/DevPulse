@@ -60,6 +60,7 @@ INSTALLED_APPS = [
     "search",
     "github_sync",
     "audit",
+    "security_scanner",
 ]
 
 MIDDLEWARE = [

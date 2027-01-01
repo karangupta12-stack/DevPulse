@@ -35,6 +35,8 @@ POLICY = {
     'HEALTH_RECOMPUTED': ('WORKSPACE', 'HEALTH', set()),
     'DEPLOYMENT_RECORDED': ('WORKSPACE', 'DEPLOYMENT', {'environment', 'status', 'backdated'}),
     'DEPLOYMENT_DELETED': ('WORKSPACE', 'DEPLOYMENT', {'environment', 'status'}),
+    'SECURITY_SCAN_CREATED': ('WORKSPACE', 'SCAN', set()),
+    'SECURITY_SCAN_DELETED': ('WORKSPACE', 'SCAN', set()),
 }
 ROLES = {'OWNER', 'ADMIN', 'MEMBER', 'VIEWER'}
 

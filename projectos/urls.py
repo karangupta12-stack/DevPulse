@@ -13,4 +13,5 @@ urlpatterns = [
     path("api/", include("notifications.urls")),
     path("api/", include("search.urls")),
     path("api/", include("github_sync.urls")),
+    path("api/", include("security_scanner.urls")),
 ]

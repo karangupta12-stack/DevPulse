@@ -32,6 +32,8 @@ class AuditLog(models.Model):
         HEALTH_RECOMPUTED = 'HEALTH_RECOMPUTED'
         DEPLOYMENT_RECORDED = 'DEPLOYMENT_RECORDED'
         DEPLOYMENT_DELETED = 'DEPLOYMENT_DELETED'
+        SECURITY_SCAN_CREATED = 'SECURITY_SCAN_CREATED'
+        SECURITY_SCAN_DELETED = 'SECURITY_SCAN_DELETED'
 
     class ObjectType(models.TextChoices):
         USER = 'USER'
@@ -46,6 +48,7 @@ class AuditLog(models.Model):
         GITHUB = 'GITHUB'
         HEALTH = 'HEALTH'
         DEPLOYMENT = 'DEPLOYMENT'
+        SCAN = 'SCAN'
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     occurred_at = models.DateTimeField(default=timezone.now, editable=False)
