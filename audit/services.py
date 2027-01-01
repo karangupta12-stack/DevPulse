@@ -35,6 +35,9 @@ POLICY = {
     'HEALTH_RECOMPUTED': ('WORKSPACE', 'HEALTH', set()),
     'DEPLOYMENT_RECORDED': ('WORKSPACE', 'DEPLOYMENT', {'environment', 'status', 'backdated'}),
     'DEPLOYMENT_DELETED': ('WORKSPACE', 'DEPLOYMENT', {'environment', 'status'}),
+    'SECURITY_RESCAN': ('WORKSPACE', 'SCAN', {'target_id'}),
+    'SECURITY_TASK_CREATED': ('WORKSPACE', 'TASK', {'target_id', 'task_number'}),
+    'SECURITY_LINK_CONFIRMED': ('WORKSPACE', 'TASK', {'target_id', 'task_number'}),
     'SECURITY_SCAN_CREATED': ('WORKSPACE', 'SCAN', set()),
     'SECURITY_SCAN_DELETED': ('WORKSPACE', 'SCAN', set()),
 }

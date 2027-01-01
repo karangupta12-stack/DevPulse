@@ -118,8 +118,66 @@ The scanner is not a compliance assessment.
   process termination. POSIX process-group behavior and parent-crash cleanup
   remain production release gates until verified on the target deployment.
 
+## Reports and remediation
+
+Append these paths to the item URL. All four existing roles can download
+reports. Owner, admin and member can create tasks and rescan. Each endpoint
+uses the existing read or write throttle for its method.
+
+| Method | Suffix | Result |
+| --- | --- | --- |
+| GET | `export/markdown/` | Markdown attachment |
+| GET | `export/pdf/` | Text-only PDF attachment |
+| POST | `findings/{finding_id}/task/` | 201 with Kanban task id, number and status |
+| POST | `rescan/` | 201 with a new scan, previous_scan_id and comparison |
+| POST | `findings/{finding_id}/confirm/{previous_finding_id}/` | 200 with linked task summary |
+
+Downloads use UUID filenames, a 256 KiB ceiling and a maximum of 100 findings.
+Only catalog text and recognized snippet variants are rendered. The PDF writer
+uses a built-in font and ASCII text with no external resources. Counts cover
+retained findings. Truncated reports carry a warning.
+
+Task creation accepts an empty body or a JSON object up to 1 KiB with optional
+`assignee` UUID. The server supplies the title, description and priority. Task
+assignment follows the workspace rules and notification flow. A second request
+for a linked finding returns 409. Scan details expose each finding's live
+`task` summary or null. Explicit task deletion allows a replacement. Deleting
+a scan removes unused links and preserves the Kanban tasks. Rescanning never
+changes task status.
+
+Submit a fresh JSON or multipart body using the original scan input contract.
+The new scan counts against the project quota. Both the original scan and the
+new report are retained until explicitly deleted. The comparison snapshot
+survives deletion of its baseline. Historical IDs may then refer to deleted rows.
+
+The fingerprint is SHA-256 over the public ruleset version, rule ID and canonical
+redacted operation. It excludes source values, names, line numbers and file
+paths. A unique match in both scans is an unconfirmed candidate.
+It cannot prove the same code location or underlying defect. A different
+operation can appear as a disappearance and a new pattern. Use the same file
+and review matches before acting.
+
+- `complete` reports unconfirmed previous/current finding UUID pairs in `candidates`,
+  current UUIDs in `new` and previous UUIDs in `no_longer_detected`.
+  The legacy `persistent` array is empty. No task is inherited automatically.
+- `partial` also lists `ambiguous` groups with previous/current UUID arrays.
+  Duplicate patterns and rules coalesced on one line are excluded from definite
+  classifications. Absence of a pattern is never evidence of verified repair.
+- `incomplete` (truncation, missing rows or unrecognized metadata) and
+  `incompatible` (language or ruleset mismatch) contain only a status.
+  Pre-upgrade scans lack duplicate information and are treated as legacy.
+  They can still be exported, linked to tasks and rescanned. The next scan
+  provides a versioned baseline.
+
+An authorized member can explicitly confirm a candidate against a previous finding
+that has a task. Confirmation is idempotent and rejects incompatible scans,
+cross-project references and existing task conflicts. It records a sanitized
+audit event and leaves the Kanban status unchanged.
+
+The PostgreSQL project guards reject mismatched links and moving linked tasks
+between projects. Task creation audits the finding UUID and task number.
+Rescans audit scan creation and the baseline UUID in one transaction.
+
 ## Mandatory roadmap
 
-Markdown and PDF export, Kanban remediation tasks, rescan, optional AI
-explanations, JavaScript/TypeScript and Java support remain future work.
-Rescans will need fresh input because the original source is discarded.
+Optional AI explanations, JavaScript/TypeScript and Java remain future work.

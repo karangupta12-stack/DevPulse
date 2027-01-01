@@ -57,6 +57,7 @@ def credential(name, value):
 class Detector(ast.NodeVisitor):
     def __init__(self):
         self.matches = {}
+        self.repeated = set()
         self.aliases = {}
         self.values = {}
 
@@ -76,6 +77,8 @@ class Detector(ast.NodeVisitor):
             operation = self.name(node.func).split(".")[-1]
         known = OPERATIONS.get(rule, ())
         variant = known.index(operation) + 1 if operation in known else 0
+        if (node.lineno, rule) in self.matches:
+            self.repeated.add((node.lineno, rule))
         self.matches.setdefault((node.lineno, rule), variant)
 
     def visit_Compare(self, node):

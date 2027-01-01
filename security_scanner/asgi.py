@@ -4,18 +4,26 @@ import re
 
 
 COLLECTION_PATH = re.compile(
-    r"(?:^|/)api/projects/[^/]+/security-scans/?$"
+    r"(?:^|/)api/projects/[^/]+/security-scans(?:/[^/]+/rescan)?/?$"
+)
+REMEDIATION_PATH = re.compile(
+    r"(?:^|/)api/projects/[^/]+/security-scans/[^/]+/findings/[^/]+/"
+    r"(?:task|confirm/[^/]+)/?$"
 )
 
 
 def limit_scan_body(application):
     async def wrapped(scope, receive, send):
         path = scope.get("path", "")
-        if not COLLECTION_PATH.search(path):
+        if REMEDIATION_PATH.search(path):
+            limit = 1024
+        elif COLLECTION_PATH.search(path):
+            limit = MAX_BODY
+        else:
             return await application(scope, receive, send)
 
         # Keep the overflow byte so the authenticated view can reject the request.
-        remaining = MAX_BODY + 1
+        remaining = limit + 1
 
         async def bounded_receive():
             nonlocal remaining

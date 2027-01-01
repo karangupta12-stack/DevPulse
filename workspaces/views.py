@@ -237,11 +237,16 @@ class ProjectTaskListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         project = self.get_project(require_write=True)
-        with transaction.atomic():
-            task = serializer.save(project=project)
-            enqueue_task_upsert(task)
-        if task.assignee:
-            notify_task_assigned(task, actor=self.request.user)
+        create_project_task(serializer, project, self.request.user)
+
+
+def create_project_task(serializer, project, actor):
+    with transaction.atomic():
+        task = serializer.save(project=project)
+        enqueue_task_upsert(task)
+    if task.assignee:
+        notify_task_assigned(task, actor=actor)
+    return task
 
 
 class TaskDetailView(generics.RetrieveUpdateDestroyAPIView):

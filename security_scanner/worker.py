@@ -82,7 +82,10 @@ def main():
         detector.visit(tree)
         # One extra result tells the parent whether the report was truncated.
         keys = sorted(detector.matches)[:MAX_FINDINGS + 1]
-        print(json.dumps([(line, rule, detector.matches[line, rule]) for line, rule in keys]))
+        print(json.dumps([
+            (line, rule, detector.matches[line, rule], (line, rule) in detector.repeated)
+            for line, rule in keys
+        ]))
     except (SyntaxError, ValueError, UnicodeError):
         return 2
     except (RecursionError, MemoryError, OverflowError):

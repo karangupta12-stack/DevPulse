@@ -11,6 +11,10 @@ class ScanPermit(models.Model):
 
 
 class Scan(BaseModel):
+    # A snapshot survives explicit deletion of the baseline.
+    previous_scan_id = models.UUIDField(null=True)
+    comparison = models.JSONField(null=True)
+    ruleset = models.CharField(max_length=32, default="legacy")
     project = models.ForeignKey(
         "workspaces.Project", on_delete=models.CASCADE, related_name="security_scans"
     )
@@ -25,7 +29,18 @@ class Scan(BaseModel):
         indexes = [models.Index(fields=["project", "-created_at", "-id"], name="scan_project_time")]
 
 
+class Remediation(BaseModel):
+    project = models.ForeignKey("workspaces.Project", on_delete=models.CASCADE)
+
+
+class TaskLink(BaseModel):
+    remediation = models.OneToOneField(Remediation, on_delete=models.CASCADE)
+    task = models.OneToOneField("workspaces.Task", on_delete=models.CASCADE)
+
+
 class Finding(BaseModel):
+    remediation = models.ForeignKey(Remediation, null=True, on_delete=models.SET_NULL)
+    ambiguous = models.BooleanField(default=False)
     scan = models.ForeignKey(Scan, on_delete=models.CASCADE, related_name="findings")
     rule_id = models.CharField(max_length=40)
     category = models.CharField(max_length=80)

@@ -173,10 +173,12 @@ def analyze(source):
         for match in matches:
             if not isinstance(match, list):
                 raise ValueError
-            line, rule, variant = match
+            line, rule, variant, repeated = match
+            if type(repeated) is not bool:
+                raise ValueError
             if type(line) is not int or not 1 <= line <= len(source) or rule not in RULES:
                 raise ValueError
-            row = dict(line_number=line, rule_id=rule, **asdict(RULES[rule]))
+            row = dict(ambiguous=repeated, line_number=line, rule_id=rule, **asdict(RULES[rule]))
             row["snippet"] = redacted_snippet(rule, variant)
             rows.append(row)
     except (ValueError, KeyError, TypeError, RecursionError):

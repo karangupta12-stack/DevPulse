@@ -151,7 +151,9 @@ cursor.execute(q)
 
     def test_worker_protocol_fails_closed(self):
         for status, output in [(4, b""), (0, b"oops"), (0, b'[[1,"unknown",0]]'),
-                               (0, b'[[0,"PY-SQL",1]]'), (0, b'[[1,"PY-SQL","payload"]]')]:
+                               (0, b'[[0,"PY-SQL",1]]'), (0, b'[[1,"PY-SQL","payload"]]'),
+                               (0, b'[[1,"unknown",0,false]]'), (0, b'[[0,"PY-SQL",1,false]]'),
+                               (0, b'[[1,"PY-SQL","payload",false]]'), (0, b'[[1,"PY-SQL",1,1]]')]:
             with patch("security_scanner.analyzer._run_worker",
                        return_value=subprocess.CompletedProcess([], status, output)) as run:
                 with self.assertRaises(AnalyzerUnavailable):
