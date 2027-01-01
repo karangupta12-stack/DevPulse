@@ -7,3 +7,4 @@ frontend/dist/
 search_backup/
 
 dump.rdb
+.test-runs/

@@ -126,11 +126,13 @@ The commands below use PowerShell on Windows. Prerequisites are Python, Node.js 
 From the repository root:
 
 ```powershell
-.\venv\Scripts\python.exe manage.py check
-.\venv\Scripts\python.exe manage.py test
+.\venv\Scripts\python.exe -m test_infrastructure.run --backup 'C:\path\to\projectos-backup.dump' --pg-restore docker
 ```
 
-The test database requires a PostgreSQL user allowed to create databases. Search tests can interact with the configured Meilisearch instance; use a separate test index or instance if your development index contains data you need to keep.
+The isolated runner verifies the completed development backup before starting
+disposable PostgreSQL and Meilisearch containers. See
+[isolated backend tests](test_infrastructure/README.md) for requirements,
+guard checks and interruption recovery.
 
 From `frontend/`:
 
