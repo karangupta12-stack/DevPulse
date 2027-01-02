@@ -147,6 +147,7 @@ export const Projects: React.FC = () => {
   if (selectedProject && selectedProject.workspace === currentWorkspace?.id) {
     return (
       <TaskBoard
+        key={`${selectedProject.id}:${user?.id ?? ''}:${currentWorkspaceRole ?? ''}`}
         project={selectedProject}
         initialTab={projectTab}
         onBack={() => setSelectedProject(null)}

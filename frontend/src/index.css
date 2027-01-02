@@ -185,3 +185,21 @@ body {
   border: 0;
   border-top: 1px solid rgba(51, 65, 85, 0.6);
 }
+@media (max-width: 639px) {
+  #root > div:has([data-security-analyzer]) { flex-direction: column; }
+  #root > div:has([data-security-analyzer]) > aside { width: 100%; }
+  #root > div:has([data-security-analyzer]) > aside > div:first-child,
+  #root > div:has([data-security-analyzer]) > aside > div:last-child,
+  #root > div:has([data-security-analyzer]) > aside > nav > div { display: none; }
+  #root > div:has([data-security-analyzer]) > aside > nav {
+    display: flex; overflow-x: auto; padding: 0.5rem; gap: 0.25rem;
+  }
+  #root > div:has([data-security-analyzer]) > aside > nav > a {
+    width: auto; flex: none; margin: 0;
+  }
+  #root > div:has([data-security-analyzer]) > div > header {
+    position: static; height: auto; min-height: 4rem; flex-wrap: wrap; gap: 0.5rem; padding: 0.75rem;
+  }
+  #root > div:has([data-security-analyzer]) > div > header > div { flex-wrap: wrap; min-width: 0; }
+  #root > div:has([data-security-analyzer]) > div > main { padding: 1rem; }
+}

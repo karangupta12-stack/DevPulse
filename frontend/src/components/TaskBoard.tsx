@@ -19,6 +19,7 @@ import {
 import type { Project } from '../types/workspace';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useAuth } from '../context/AuthContext';
+import { SecurityAnalyzer } from './SecurityAnalyzer';
 import type {
   Task,
   TaskStatus,
@@ -86,7 +87,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
   const canManageTasks =
     currentWorkspaceRole !== null && currentWorkspaceRole !== 'VIEWER';
   const [activeTab, setActiveTab] = useState<
-    'tasks' | 'docs' | 'api' | 'files' | 'insights' | 'deployments' | 'analytics'
+    'tasks' | 'docs' | 'api' | 'files' | 'insights' | 'deployments' | 'analytics' | 'security'
   >(initialTab ?? 'tasks');
   const deployments = React.useRef<DeploymentHandle>(null);
   const analytics = React.useRef<AnalyticsHandle>(null);
@@ -322,6 +323,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
             </button>
             <button type="button" id="project-tab-analytics" onClick={() => selectTab('analytics')} className={`px-3 py-1.5 rounded-lg text-xs ${activeTab === 'analytics' ? 'bg-indigo-600/20 text-indigo-300' : 'text-slate-400'}`}>Analytics</button>
             <button type="button" id="project-tab-deployments" onClick={() => selectTab('deployments')} className={`px-3 py-1.5 rounded-lg text-xs ${activeTab === 'deployments' ? 'bg-indigo-600/20 text-indigo-300' : 'text-slate-400'}`}>Deployments</button>
+            <button type="button" id="project-tab-security" onClick={() => selectTab('security')} className={`px-3 py-1.5 rounded-lg text-xs ${activeTab === 'security' ? 'bg-indigo-600/20 text-indigo-300' : 'text-slate-400'}`}>Security</button>
           </div>
 
           {activeTab === 'tasks' && canManageTasks && (
@@ -338,7 +340,9 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({ project, initialTab, onBac
         </div>
       </div>
 
-      {activeTab === 'analytics' ? (
+      {activeTab === 'security' && user && currentWorkspaceRole ? (
+        <SecurityAnalyzer key={`${project.id}:${user.id}:${currentWorkspaceRole}`} projectId={project.id} role={currentWorkspaceRole} onOpenTask={(id) => { selectTab('tasks'); void tasksApi.getProjectTasks(project.id).then((list) => { setTasks(list); const task = list.find((item) => item.id === id); if (task) openTaskDetails(task); }).catch(() => setError('Could not load the linked task.')); }} />
+      ) : activeTab === 'analytics' ? (
         <AnalyticsPanel ref={analytics} key={`project:${project.id}:${user?.id ?? ''}:${currentWorkspaceRole ?? ''}`} scope="project" id={project.id} userId={user?.id ?? ''} role={currentWorkspaceRole} />
       ) : activeTab === 'deployments' ? (
         <Deployments ref={deployments} key={`${project.id}:${user?.id ?? ''}:${currentWorkspaceRole ?? ''}`} projectId={project.id} role={currentWorkspaceRole} />
