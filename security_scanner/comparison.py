@@ -11,8 +11,10 @@ RULESET = "python-v1"
 
 
 def trusted_snippet(row):
-    if row.rule_id in rules_for(getattr(row.scan, "language", None)) and row.rule_id.startswith("JS-"):
-        rule = rules_for(row.scan.language)[row.rule_id]
+    rule = rules_for(row.scan.language).get(row.rule_id)
+    if not rule:
+        return None
+    if row.scan.language != "python":
         return rule.snippet if row.snippet == rule.snippet else None
     for variant in range(len(OPERATIONS.get(row.rule_id, ())) + 1):
         snippet = redacted_snippet(row.rule_id, variant)

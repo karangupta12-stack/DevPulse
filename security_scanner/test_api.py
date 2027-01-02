@@ -167,7 +167,7 @@ class ScanApiTests(TestCase):
             cache.clear()
             response = self.client.generic("POST", self.url, raw, content_type="application/json")
             self.assertEqual(response.status_code, 400)
-        response = self.client.post(self.url, {"language": "java", "code": "pass"}, format="json")
+        response = self.client.post(self.url, {"language": "ruby", "code": "pass"}, format="json")
         self.assertEqual(response.status_code, 415)
         self.assertEqual(self.client.generic("POST", self.url, b"pass", content_type="text/plain").status_code, 415)
         self.assertFalse(Scan.objects.exists())

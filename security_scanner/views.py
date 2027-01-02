@@ -23,7 +23,7 @@ from workspaces.views import create_project_task, ensure_task_write_permission, 
 from .comparison import fingerprint, store_findings
 from .languages import RULESETS, rules_for
 from .exports import attachment
-from .analyzer import AnalysisLimit, AnalyzerUnavailable, InvalidSource, analyze, analyze_javascript, worker_reaped
+from .analyzer import AnalysisLimit, AnalyzerUnavailable, InvalidSource, analyze, analyze_tree, worker_reaped
 from .admission import acquire, release
 from .inputs import TooLarge, UnsupportedSource, read_source, unique_object
 from .limits import MAX_SCANS
@@ -137,7 +137,7 @@ class ScanListCreateView(ScanView):
             context = worker_reaped.set(reaped)
             try:
                 findings, truncated = (analyze(source) if language == "python"
-                                       else analyze_javascript(source, language))
+                                       else analyze_tree(source, language))
             finally:
                 worker_reaped.reset(context)
                 if reaped.is_set():

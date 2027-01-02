@@ -12,6 +12,7 @@ from .models import Scan
 
 
 SAMPLES = {
+    "java": ("java", "class Sample { String apiKey = \"fixture\"; }", "JAVA-SECRET"),
     "python": ("py", "eval(user_input)", "PY-EXEC"),
     "javascript": ("js", "eval(user_input);", "JS-EXEC"),
     "jsx": ("jsx", "const x = <div dangerouslySetInnerHTML={{__html: user_input}}/>;", "JS-XSS"),
@@ -71,7 +72,7 @@ class LanguageWorkflowTests(Fixture, TestCase):
                 self.assertEqual(response.json()["findings"][0]["rule_id"], expected)
 
     def test_language_validation_and_malformed_input(self):
-        for data, expected in [({"code": "pass", "language": "java"}, 415),
+        for data, expected in [({"code": "pass", "language": "ruby"}, 415),
                                ({"code": "pass", "language": None}, 415),
                                ({"code": "const = ;", "language": "javascript"}, 400),
                                ({"code": "const x: = ;", "language": "typescript"}, 400)]:
@@ -79,7 +80,7 @@ class LanguageWorkflowTests(Fixture, TestCase):
         response = self.client.post(self.url, {"file": SimpleUploadedFile("a.ts", b"const x=1")},
                                     HTTP_X_SCAN_LANGUAGE="javascript")
         self.assertEqual(response.status_code, 415)
-        self.assertEqual(self.client.post(self.url, {"file": SimpleUploadedFile("a.java", b"x")}).status_code, 415)
+        self.assertEqual(self.client.post(self.url, {"file": SimpleUploadedFile("a.rb", b"x")}).status_code, 415)
 
     def test_js_exports_task_rescan_and_confirmation(self):
         original = self.create("javascript", 'const secret = "PRIVATE_SAMPLE"; eval(input);')

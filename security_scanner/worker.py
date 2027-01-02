@@ -72,14 +72,20 @@ def parse_tree_sitter(language, package_dir, detect=False):
         return module
 
     binding = load('tree_sitter')
-    grammar = load('tree_sitter_javascript' if language in ('javascript', 'jsx')
-                   else 'tree_sitter_typescript')
-    capsule = (grammar.language() if language in ('javascript', 'jsx') else
-               grammar.language_typescript() if language == 'typescript' else grammar.language_tsx())
+    if language == 'java':
+        capsule = load('tree_sitter_java').language()
+    elif language in ('javascript', 'jsx'):
+        capsule = load('tree_sitter_javascript').language()
+    else:
+        grammar = load('tree_sitter_typescript')
+        capsule = grammar.language_typescript() if language == 'typescript' else grammar.language_tsx()
     parser = binding.Parser(binding.Language(capsule))
     if detect:
         import json
-        from security_scanner.javascript_rules import Detector
+        if language == 'java':
+            from security_scanner.java_rules import Detector
+        else:
+            from security_scanner.javascript_rules import Detector
     raw = sys.stdin.buffer.read(MAX_BYTES + 1)
     if not 0 < len(raw) <= MAX_BYTES:
         return 2
@@ -87,7 +93,8 @@ def parse_tree_sitter(language, package_dir, detect=False):
         raw.decode('utf-8-sig')
         tree = parser.parse(raw)
         root = tree.root_node
-        if root.has_error or not any(child.type != 'comment' for child in root.named_children):
+        if root.has_error or not any(child.type not in ('comment', 'line_comment', 'block_comment')
+                                     for child in root.named_children):
             return 2
         cursor = root.walk()
         detector = Detector(raw) if detect else None
@@ -124,7 +131,7 @@ def main():
     except Exception:
         return 4
     if len(sys.argv) != 1:
-        if (len(sys.argv) not in (3, 4) or sys.argv[1] not in ('javascript', 'jsx', 'typescript', 'tsx')
+        if (len(sys.argv) not in (3, 4) or sys.argv[1] not in ('javascript', 'jsx', 'typescript', 'tsx', 'java')
                 or len(sys.argv) == 4 and sys.argv[3] != 'detect'):
             return 4
         try:

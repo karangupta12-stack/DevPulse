@@ -25,8 +25,11 @@ from .models import Finding
 from .views import SCAN_ROLES, ScanView, locked_project
 
 
+PYTHON_FRAMEWORKS = ("django", "drf", "flask", "fastapi", "stdlib")
+JS_FRAMEWORKS = ("node", "express", "react")
+JAVA_FRAMEWORKS = ("spring", "spring-boot", "spring-security", "jdbc", "servlet", "jdk")
 CONTEXT = {
-    "framework": ("django", "drf", "flask", "fastapi", "stdlib", "node", "express", "react"),
+    "framework": PYTHON_FRAMEWORKS + JS_FRAMEWORKS + JAVA_FRAMEWORKS,
     "surface": ("web", "cli", "background"),
 }
 INSTRUCTIONS = (
@@ -76,8 +79,8 @@ def completion(project, scan_id, finding_id, context):
     if not rule:
         raise ValidationError("Unsupported finding.")
     framework = context.get("framework")
-    if framework and framework not in (("django", "drf", "flask", "fastapi", "stdlib")
-                                      if language == "python" else ("node", "express", "react")):
+    frameworks = {"python": PYTHON_FRAMEWORKS, "java": JAVA_FRAMEWORKS}.get(language, JS_FRAMEWORKS)
+    if framework and framework not in frameworks:
         raise ValidationError("Framework does not match the scan language.")
     data = {**asdict(rule), "rule": row.rule_id, "snippet": trusted_snippet(row) or rule.snippet,
             "context": context}

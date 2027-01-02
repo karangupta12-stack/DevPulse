@@ -19,9 +19,9 @@ Use the existing bearer token and a project UUID. The collection path is
 
 Submit `application/json` with `{"code":"print(42)","language":"python"}`.
 The language defaults to Python. Supported language identifiers are `python`,
-`javascript`, `jsx`, `typescript` and `tsx`. Alternatively send
+`javascript`, `jsx`, `typescript`, `tsx` and `java`. Alternatively send
 `multipart/form-data` with exactly one `file` part using the matching lowercase
-extension `.py`, `.js`, `.jsx`, `.ts` or `.tsx`. Upload language is inferred
+extension `.py`, `.js`, `.jsx`, `.ts`, `.tsx` or `.java`. Upload language is inferred
 from the extension. An optional `X-Scan-Language` header must match it. The byte
 limit is 204,800 after JSON decoding. Uploads must be UTF-8. Empty files,
 comments alone, binary control characters and invalid syntax are rejected.
@@ -208,7 +208,8 @@ Each body is limited to 1 KiB and counts against scanner write throttling.
 1. `findings/{finding_id}/ai/preview/` accepts `{}` or, for example,
    `{"context":{"framework":"django","surface":"web"}}`. The only additional
    context allowed is framework (django, drf, flask, fastapi, stdlib for Python,
-   or node, express, react for JavaScript-family scans) and
+   node, express, react for JavaScript-family scans, or spring, spring-boot,
+   spring-security, jdbc, servlet, jdk for Java) and
    surface (web, cli, background). Both are optional. No external call occurs.
 2. Display the returned provider, model, instructions and data verbatim as
    text for review. Data comes from the rule catalog and approved choices.
@@ -254,4 +255,34 @@ the input may have been sanitized. SQL and path checks do not prove taint.
 No finding is evidence that code is vulnerable, and no findings do not establish
 that code is safe.
 
-Java remains future work.
+## Java detection
+
+Submit `{"language":"java","code":"class Sample { }"}` or upload one
+`.java` file. The isolated worker uses the pinned Tree-sitter Java grammar.
+It runs no JVM, compiler, annotation processor or build tools. The `java-v1`
+ruleset uses fixed redacted snippets. A repeated rule on one line is
+ambiguous. A unique match on rescan is a candidate requiring explicit
+confirmation before an existing task can be linked.
+
+| Rule | Selected syntax checked |
+| --- | --- |
+| JAVA-SQL | Concatenation or formatting inside JDBC, JdbcTemplate and native query calls |
+| JAVA-AUTH | Spring Security anyRequest().permitAll() and @PermitAll |
+| JAVA-SECRET | Nonempty string literals assigned to credential names, selected setters and JDBC passwords |
+| JAVA-HASH | MD5 and SHA-1 MessageDigest calls |
+| JAVA-CSRF | Spring Security disable chains, expression lambdas and method references |
+| JAVA-JWT | JWT.decode, unsigned claims parsing and Algorithm.none |
+| JAVA-CONFIG | Hostname verifier lambdas that return true unconditionally |
+| JAVA-EXEC | Dynamic eval arguments |
+| JAVA-CMD | Dynamic Runtime.exec, ProcessBuilder executables and selected shell arguments |
+| JAVA-DESERIALIZE | ObjectInputStream construction, readObject and readUnshared |
+| JAVA-XSS | Dynamic writes directly through a servlet response writer |
+| JAVA-SSRF | Dynamic URL construction and selected Spring HTTP client calls |
+| JAVA-PATH | Dynamic file constructors, Paths.get, Path.of and resolve |
+
+These checks use local syntax and API names. They cannot resolve types,
+follow values through variables or wrappers, verify compilation, or inspect
+Spring Boot properties, YAML, templates and other files. Identically named
+methods, public routes, encoded output and previously validated values can
+trigger findings. Aliases, indirect SQL construction, assembled credentials,
+escaped identifiers and custom security filters can evade detection.
