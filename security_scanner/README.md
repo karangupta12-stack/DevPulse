@@ -178,6 +178,61 @@ The PostgreSQL project guards reject mismatched links and moving linked tasks
 between projects. Task creation audits the finding UUID and task number.
 Rescans audit scan creation and the baseline UUID in one transaction.
 
+## Optional AI guidance
+
+After applying the llm migrations in the intended environment, configure the
+provider on all application processes and run `python manage.py activate_llm`
+with those same settings. Run the command for every provider, model or key
+change, including disabling AI. Activation fails while any AI request is
+active. Drain requests and retry. Processes with mismatched configuration fail
+closed. A keyed credential digest, never the API key, is stored with the shared
+generation. Keep Django's SECRET_KEY consistent across processes. A change to
+SECRET_KEY requires another activation. Restore operations must preserve the
+generation database and signing key together or rotate the signing key.
+
+Scanning and reporting work without AI. Keep `LLM_PROVIDER=none` (default) to
+disable it. For `groq`, configure `GROQ_API_KEY` and `GROQ_MODEL`. For `gemini`,
+configure `GEMINI_API_KEY` and `GEMINI_MODEL`. Use a plain JSON-capable chat
+model with no built-in tools, a bare Gemini model ID or a Groq model ID.
+Use a consistent configuration across processes. Apply the llm and audit
+migrations before enabling. Review the provider's retention and billing
+terms and set account limits. Calls can incur charges.
+
+Owner, admin and member can POST JSON to these paths relative to a scan.
+Each body is limited to 1 KiB and counts against scanner write throttling.
+
+1. `findings/{finding_id}/ai/preview/` accepts `{}` or, for example,
+   `{"context":{"framework":"django","surface":"web"}}`. The only additional
+   context allowed is framework (django, drf, flask, fastapi, stdlib) and
+   surface (web, cli, background). Both are optional. No external call occurs.
+2. Display the returned provider, model, instructions and data verbatim as
+   text for review. Data comes from the rule catalog and approved choices.
+   After explicit approval, POST to `findings/{finding_id}/ai/` with
+   `{"provider":"groq","consent":true,"preview_token":"...","context":{"framework":"django","surface":"web"}}`
+   using the exact preview provider, token and context. The signed preview is
+   scoped to the user, project, scan, finding, content, provider and model.
+   It expires in five minutes and is consumed on admission, even on failure.
+3. A 200 response includes provider, advisory=true and a suggestion with
+   explanation, impact, remediation, fix and example (possibly empty).
+   Treat every field as untrusted plain text. Never render as markup, execute,
+   or automatically apply it. Suggestions may be incorrect or unsafe.
+   Review changes and rescan independently.
+
+Invalid consent or input returns 400, throttling, replay or quota exhaustion
+429, malformed answers 502, disabled or unavailable service 503 and timeouts
+504. There is no automatic retry or provider fallback. The transport uses
+a 4 KiB payload cap, 1024 generated tokens, 32 KiB response cap and 15-second
+async timeout. PostgreSQL admits two simultaneous calls globally and one
+per user, ten per rolling minute globally and 200 per rolling day globally
+(20 per user). The audit records dispatch intent, provider and finding ID.
+No answers, prompts or credentials are stored. Keep HTTP wire tracing and
+request body logging disabled.
+
+Completed usage rows are pruned on admission after 24 hours. Active rows
+fail closed after a process crash. Drain all callers, independently verify
+the abandoned request has stopped, then have an operator mark only its
+exact usage token inactive. Never clear permits solely on elapsed time.
+
 ## Mandatory roadmap
 
-Optional AI explanations, JavaScript/TypeScript and Java remain future work.
+JavaScript/TypeScript and Java remain future work.

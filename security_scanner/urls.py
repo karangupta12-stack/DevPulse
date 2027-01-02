@@ -1,5 +1,7 @@
 from django.urls import path
 
+from .assistance import AssistanceView
+
 from .views import ConfirmRemediationView, ExportView, RemediationView, RescanView, ScanDetailView, ScanListCreateView
 
 
@@ -7,6 +9,9 @@ ITEM = "projects/<uuid:project_id>/security-scans/<uuid:scan_id>/"
 
 
 urlpatterns = [
+    path(ITEM + "findings/<uuid:finding_id>/ai/preview/", AssistanceView.as_view(),
+         {"preview": True}, name="scan-ai-preview"),
+    path(ITEM + "findings/<uuid:finding_id>/ai/", AssistanceView.as_view(), name="scan-ai"),
     path(ITEM + "export/markdown/", ExportView.as_view(), {"kind": "md"}, name="scan-markdown"),
     path(ITEM + "export/pdf/", ExportView.as_view(), {"kind": "pdf"}, name="scan-pdf"),
     path(ITEM + "rescan/", RescanView.as_view(), name="scan-rescan"),

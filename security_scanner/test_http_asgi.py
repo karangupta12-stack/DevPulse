@@ -69,6 +69,7 @@ class ScannerASGIIntegrationTests(SimpleTestCase):
         ident = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
         base = f'/api/projects/{ident}/security-scans/{ident}/findings/{ident}/'
         cases = [(base + 'task/', ''), (base + 'task', ''),
+                 (base + 'ai/', ''), ('/prefix' + base + 'ai/preview', '/prefix'),
                  ('/prefix' + base + f'confirm/{ident}/', '/prefix'),
                  ('/prefix' + base + f'confirm/{ident}', '/prefix')]
         with patch.object(ASGIHandler, 'read_body', capture):

@@ -40,6 +40,7 @@ POLICY = {
     'SECURITY_LINK_CONFIRMED': ('WORKSPACE', 'TASK', {'target_id', 'task_number'}),
     'SECURITY_SCAN_CREATED': ('WORKSPACE', 'SCAN', set()),
     'SECURITY_SCAN_DELETED': ('WORKSPACE', 'SCAN', set()),
+    'SECURITY_AI_REQUESTED': ('WORKSPACE', 'SCAN', {'target_id', 'provider'}),
 }
 ROLES = {'OWNER', 'ADMIN', 'MEMBER', 'VIEWER'}
 
@@ -74,6 +75,8 @@ def record_audit(*, actor, action, object_id=None, workspace_id=None, project_id
     if set(details) != keys:
         raise ValueError('Invalid audit details.')
     for key, value in details.items():
+        if key == 'provider' and value not in ('groq', 'gemini'):
+            raise ValueError('Invalid provider.')
         if key == 'environment' and value not in ('DEVELOPMENT', 'STAGING', 'PRODUCTION'):
             raise ValueError('Invalid deployment environment.')
         if key == 'status' and value not in ('SUCCESS', 'FAILED', 'ROLLED_BACK'):

@@ -8,7 +8,7 @@ COLLECTION_PATH = re.compile(
 )
 REMEDIATION_PATH = re.compile(
     r"(?:^|/)api/projects/[^/]+/security-scans/[^/]+/findings/[^/]+/"
-    r"(?:task|confirm/[^/]+)/?$"
+    r"(?:task|confirm/[^/]+|ai(?:/preview)?)/?$"
 )
 
 

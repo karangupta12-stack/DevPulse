@@ -61,6 +61,7 @@ INSTALLED_APPS = [
     "github_sync",
     "audit",
     "security_scanner",
+    "llm",
 ]
 
 MIDDLEWARE = [
@@ -77,6 +78,12 @@ MIDDLEWARE = [
 
 FILE_UPLOAD_MAX_MEMORY_SIZE = 2_500_000
 DATA_UPLOAD_MAX_MEMORY_SIZE = 51 * 1024 * 1024
+LLM_PROVIDER = config("LLM_PROVIDER", default="none")
+GROQ_API_KEY = config("GROQ_API_KEY", default="")
+GROQ_MODEL = config("GROQ_MODEL", default="")
+GEMINI_API_KEY = config("GEMINI_API_KEY", default="")
+GEMINI_MODEL = config("GEMINI_MODEL", default="")
+
 CLOUDINARY_CLOUD_NAME = config("CLOUDINARY_CLOUD_NAME", default="")
 CLOUDINARY_API_KEY = config("CLOUDINARY_API_KEY", default="")
 CLOUDINARY_API_SECRET = config("CLOUDINARY_API_SECRET", default="")
