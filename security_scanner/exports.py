@@ -5,7 +5,7 @@ from textwrap import wrap
 from django.http import HttpResponse
 from rest_framework.exceptions import ValidationError
 
-from .catalog import RULES
+from .languages import LABELS, rules_for
 from .comparison import trusted_snippet
 from .limits import MAX_FINDINGS
 
@@ -14,22 +14,23 @@ MAX_EXPORT = 256 * 1024
 
 def report_lines(scan):
     rows = list(scan.findings.all()[:MAX_FINDINGS + 1])
+    rules = rules_for(scan.language)
     if (len(rows) != scan.finding_count or len(rows) > MAX_FINDINGS
-            or scan.language != "python" or any(r.rule_id not in RULES for r in rows)):
+            or not rules or any(r.rule_id not in rules for r in rows)):
         raise ValidationError("Unsupported report.")
-    counts = Counter(RULES[r.rule_id].severity for r in rows)
+    counts = Counter(rules[r.rule_id].severity for r in rows)
     yield "# Security scan"
     yield f"Project {scan.project_id}"
     yield f"Scan {scan.pk}"
     yield f"Created {scan.created_at.isoformat()} by {scan.created_by}"
-    yield f"Python | {scan.source_bytes} bytes | {len(rows)} retained findings"
+    yield f"{LABELS[scan.language]} | {scan.source_bytes} bytes | {len(rows)} retained findings"
     yield "Potential issues only. Review each finding before acting."
     if scan.truncated:
         yield "WARNING: Truncated report. Counts cover retained findings only."
     yield "## Severity summary"
     yield " | ".join(f"{level} {counts[level]}" for level in ("CRITICAL", "HIGH", "MEDIUM", "LOW"))
     for index, row in enumerate(rows, 1):
-        rule = RULES[row.rule_id]
+        rule = rules[row.rule_id]
         yield f"## {index}. {rule.category} ({row.rule_id})"
         yield f"Line {row.line_number} | {rule.severity} | {rule.confidence} confidence"
         yield f"{rule.cwe} | OWASP {rule.owasp}"

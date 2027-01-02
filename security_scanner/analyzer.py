@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 import signal
@@ -11,6 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .catalog import RULES, redacted_snippet
+from .javascript_catalog import JS_RULES
 from .limits import MAX_BYTES, MAX_FINDINGS, WALL_SECONDS
 
 
@@ -28,6 +30,60 @@ class AnalyzerUnavailable(Exception):
 
 OUTPUT_LIMIT = 8192
 worker_reaped = ContextVar("security_scan_worker_reaped", default=None)
+
+
+def parse_syntax(source, language):
+    """Internal parser check only. It does not produce security findings."""
+    if language not in ('javascript', 'jsx', 'typescript', 'tsx') or not 0 < len(source) <= MAX_BYTES:
+        raise InvalidSource
+    executable = sys._base_executable if os.name == 'nt' else sys.executable
+    worker = Path(__file__).with_name('worker.py').resolve()
+    package_dir = str(Path(sysconfig.get_path('purelib')).resolve())
+    result = _run_worker([executable, '-I', '-S', '-B', '-W', 'ignore', str(worker),
+                          language, package_dir], source=source, timeout=WALL_SECONDS,
+                         cwd=worker.parent,
+                         env={k: os.environ[k] for k in ('SystemRoot', 'WINDIR') if k in os.environ})
+    if result.returncode == 2:
+        raise InvalidSource
+    if result.returncode == 3 or result.returncode < 0:
+        raise AnalysisLimit
+    if result.returncode or result.stdout.strip() != b'{"parsed":true}':
+        raise AnalyzerUnavailable
+
+
+def analyze_javascript(source, language):
+    """Analyze a single JavaScript-family source. This is not a public endpoint."""
+    if language not in ('javascript', 'jsx', 'typescript', 'tsx') or not 0 < len(source) <= MAX_BYTES:
+        raise InvalidSource
+    executable = sys._base_executable if os.name == 'nt' else sys.executable
+    worker = Path(__file__).with_name('worker.py').resolve()
+    package_dir = str(Path(sysconfig.get_path('purelib')).resolve())
+    result = _run_worker([executable, '-I', '-S', '-B', '-W', 'ignore', str(worker),
+                          language, package_dir, 'detect'], source=source, timeout=WALL_SECONDS,
+                         cwd=worker.parent,
+                         env={k: os.environ[k] for k in ('SystemRoot', 'WINDIR') if k in os.environ})
+    if result.returncode == 2:
+        raise InvalidSource
+    if result.returncode == 3 or result.returncode < 0:
+        raise AnalysisLimit
+    if result.returncode:
+        raise AnalyzerUnavailable
+    try:
+        matches = json.loads(result.stdout)
+        if not isinstance(matches, list) or len(matches) > MAX_FINDINGS + 1:
+            raise ValueError
+        rows = []
+        seen = set()
+        for line, rule, variant, repeated in matches:
+            if (type(line) is not int or not 1 <= line <= source.count(b'\n') + 1
+                    or rule not in JS_RULES or type(variant) is not int or variant != 0
+                    or type(repeated) is not bool or (line, rule) in seen):
+                raise ValueError
+            seen.add((line, rule))
+            rows.append(dict(ambiguous=repeated, line_number=line, rule_id=rule, **asdict(JS_RULES[rule])))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise AnalyzerUnavailable from None
+    return rows[:MAX_FINDINGS], len(rows) > MAX_FINDINGS
 
 
 def _run_worker(command, *, source, cwd, env, timeout):

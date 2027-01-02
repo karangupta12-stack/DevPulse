@@ -1,9 +1,9 @@
 # Project security scans
 
-This synchronous API reports **potential issues** in one Python file. A reviewer
+This synchronous API reports **potential issues** in one source file. A reviewer
 must establish whether a finding is exploitable. An empty report does not prove
 safety. The scanner never runs the submitted program, imports its modules or
-asks an external model to analyze it.
+automatically sends it to an external model.
 
 ## HTTP API
 
@@ -18,10 +18,13 @@ Use the existing bearer token and a project UUID. The collection path is
 | DELETE | Item | Owner, admin | 204, including removal of findings |
 
 Submit `application/json` with `{"code":"print(42)","language":"python"}`.
-The language defaults to Python. Alternatively send `multipart/form-data`
-with exactly one `file` part named with a lowercase `.py` extension. The byte
+The language defaults to Python. Supported language identifiers are `python`,
+`javascript`, `jsx`, `typescript` and `tsx`. Alternatively send
+`multipart/form-data` with exactly one `file` part using the matching lowercase
+extension `.py`, `.js`, `.jsx`, `.ts` or `.tsx`. Upload language is inferred
+from the extension. An optional `X-Scan-Language` header must match it. The byte
 limit is 204,800 after JSON decoding. Uploads must be UTF-8. Empty files,
-comments alone, binary control characters and invalid Python syntax are rejected.
+comments alone, binary control characters and invalid syntax are rejected.
 POST accepts no metadata such as project or user IDs from the body.
 
 Lists use one-based `page` and `page_size` (default 20, capped at 50), newest
@@ -29,7 +32,8 @@ first with UUID as a tie breaker. Lists omit findings. Reports include one-based
 line numbers, rule IDs, severity, confidence, CWE, OWASP Top 10 (2021),
 plain-text redacted snippets, explanations and suggested fixes. Severity estimates
 impact and confidence estimates the pattern match. Both are qualitative.
-Display strings as text. The API generates no HTML or Markdown.
+Display JSON finding strings as text. The separate report endpoints are
+described below.
 
 Non-members and missing projects return 404. A scan UUID belonging to another
 project also returns 404 on an authorized lookup. Missing authentication returns
@@ -203,7 +207,8 @@ Each body is limited to 1 KiB and counts against scanner write throttling.
 
 1. `findings/{finding_id}/ai/preview/` accepts `{}` or, for example,
    `{"context":{"framework":"django","surface":"web"}}`. The only additional
-   context allowed is framework (django, drf, flask, fastapi, stdlib) and
+   context allowed is framework (django, drf, flask, fastapi, stdlib for Python,
+   or node, express, react for JavaScript-family scans) and
    surface (web, cli, background). Both are optional. No external call occurs.
 2. Display the returned provider, model, instructions and data verbatim as
    text for review. Data comes from the rule catalog and approved choices.
@@ -233,6 +238,20 @@ fail closed after a process crash. Drain all callers, independently verify
 the abandoned request has stopped, then have an operator mark only its
 exact usage token inactive. Never clear permits solely on elapsed time.
 
-## Mandatory roadmap
+## JavaScript and TypeScript detection
 
-JavaScript/TypeScript and Java remain future work.
+JavaScript, JSX, TypeScript and TSX use the JS-prefixed catalog. The
+syntax-only rules report
+potential SQL construction, disabled authentication, literal credentials,
+weak hashes, disabled CSRF controls, unverified JWTs, insecure settings,
+dynamic execution, shell commands, unsafe deserialization, HTML injection,
+dynamic outbound URLs and dynamic file paths. Patterns recognize selected
+Node, Express and React spellings. Matching is syntactic and does not prove
+attacker control or exploitability. Aliases, custom wrappers, inter-file flows,
+framework middleware ordering, dataflow, sanitization, many library APIs and
+indirect settings are not resolved. React HTML injection is flagged even when
+the input may have been sanitized. SQL and path checks do not prove taint.
+No finding is evidence that code is vulnerable, and no findings do not establish
+that code is safe.
+
+Java remains future work.

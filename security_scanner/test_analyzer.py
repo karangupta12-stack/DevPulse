@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from django.test import SimpleTestCase
 
-from .analyzer import AnalysisLimit, AnalyzerUnavailable, InvalidSource, analyze, _run_worker
+from .analyzer import AnalysisLimit, AnalyzerUnavailable, InvalidSource, analyze, parse_syntax, _run_worker
 from .asgi import limit_scan_body
 from .catalog import RULES
 from .limits import MAX_BODY, MAX_FINDINGS, MAX_NODES
@@ -35,6 +35,48 @@ CASES = {
 
 
 class AnalyzerTests(SimpleTestCase):
+    def test_tree_sitter_languages_parse_in_real_worker(self):
+        for language, code in [('javascript', b'const x = 42;'),
+                               ('jsx', b'const x = <div>hello</div>;'),
+                               ('typescript', b'const x: number = 42;'),
+                               ('tsx', b'const x: number = 42; const y = <div>{x}</div>;')]:
+            with self.subTest(language=language):
+                self.assertIsNone(parse_syntax(code, language))
+
+    def test_tree_sitter_rejects_invalid_and_wrong_languages(self):
+        for code, language in [(b'const = ;', 'javascript'), (b'const x: = 2;', 'typescript'),
+                               (b'// only a comment', 'jsx'), (b'\xff', 'tsx'),
+                               (b'const x = 1;', 'python')]:
+            with self.subTest(language=language), self.assertRaises(InvalidSource):
+                parse_syntax(code, language)
+
+    def test_tree_sitter_does_not_execute_or_import_source(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / 'unexpected'
+            code = (f'import "nonexistent_module"; require("fs").writeFileSync({str(marker)!r}, "x");'
+                    'while(true) {}')
+            parse_syntax(code.encode(), 'javascript')
+            self.assertFalse(marker.exists())
+
+    def test_tree_sitter_resource_and_timeout_limits(self):
+        with self.assertRaises(AnalysisLimit):
+            parse_syntax(b'const x=1;\n' * 10000, 'javascript')
+        with self.assertRaises(AnalysisLimit):
+            parse_syntax(b'const x=' + b'a.' * 150 + b'z;', 'javascript')
+        with patch('security_scanner.analyzer.WALL_SECONDS', 0.0001):
+            with self.assertRaises(AnalysisLimit):
+                parse_syntax(b'const x = 1;', 'javascript')
+
+    def test_tree_sitter_missing_packages_fails_closed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / 'executed'
+            (Path(folder) / 'custom.pth').write_text(
+                f'import pathlib; pathlib.Path({str(marker)!r}).touch()\n')
+            with patch('security_scanner.analyzer.sysconfig.get_path', return_value=folder):
+                with self.assertRaises(AnalyzerUnavailable):
+                    parse_syntax(b'const x = 1;', 'javascript')
+            self.assertFalse(marker.exists())
+
     def test_multipart_boundary_inside_source_is_accepted(self):
         body = (b'--BOUNDARY\r\nContent-Disposition: form-data; name="file"; '
                 b'filename="a.py"\r\nContent-Type: text/x-python\r\n\r\n'

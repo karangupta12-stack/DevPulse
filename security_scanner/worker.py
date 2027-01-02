@@ -53,11 +53,84 @@ def restrict():
         resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS))
 
 
+def parse_tree_sitter(language, package_dir, detect=False):
+    # Only fixed package names from the application interpreter's installation
+    # directory are loaded. No site initialization, .pth files or source paths.
+    import importlib.util
+
+    def load(name):
+        directory = os.path.join(package_dir, name)
+        spec = importlib.util.spec_from_file_location(
+            name, os.path.join(directory, '__init__.py'),
+            submodule_search_locations=[directory],
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+    binding = load('tree_sitter')
+    grammar = load('tree_sitter_javascript' if language in ('javascript', 'jsx')
+                   else 'tree_sitter_typescript')
+    capsule = (grammar.language() if language in ('javascript', 'jsx') else
+               grammar.language_typescript() if language == 'typescript' else grammar.language_tsx())
+    parser = binding.Parser(binding.Language(capsule))
+    if detect:
+        import json
+        from security_scanner.javascript_rules import Detector
+    raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+    if not 0 < len(raw) <= MAX_BYTES:
+        return 2
+    try:
+        raw.decode('utf-8-sig')
+        tree = parser.parse(raw)
+        root = tree.root_node
+        if root.has_error or not any(child.type != 'comment' for child in root.named_children):
+            return 2
+        cursor = root.walk()
+        detector = Detector(raw) if detect else None
+        depth = 1
+        count = 0
+        while True:
+            count += 1
+            if count > MAX_NODES or depth > MAX_DEPTH:
+                return 3
+            if detector:
+                detector.visit(cursor.node)
+            if cursor.goto_first_child():
+                depth += 1
+                continue
+            while not cursor.goto_next_sibling():
+                if not cursor.goto_parent():
+                    if detect:
+                        keys = sorted(detector.matches)[:MAX_FINDINGS + 1]
+                        print(json.dumps([(line, rule, 0, (line, rule) in detector.repeated)
+                                          for line, rule in keys]))
+                    else:
+                        print('{"parsed":true}')
+                    return 0
+                depth -= 1
+    except UnicodeError:
+        return 2
+    except (MemoryError, RecursionError, OverflowError):
+        return 3
+
+
 def main():
     try:
         restrict()
     except Exception:
         return 4
+    if len(sys.argv) != 1:
+        if (len(sys.argv) not in (3, 4) or sys.argv[1] not in ('javascript', 'jsx', 'typescript', 'tsx')
+                or len(sys.argv) == 4 and sys.argv[3] != 'detect'):
+            return 4
+        try:
+            return parse_tree_sitter(sys.argv[1], sys.argv[2], len(sys.argv) == 4)
+        except Exception:
+            return 4
     import ast
     import json
     from security_scanner.rules import Detector

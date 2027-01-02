@@ -14,6 +14,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from .analyzer import InvalidSource
 from .limits import MAX_BODY, MAX_BYTES
+from .languages import EXTENSIONS, RULESETS
 
 
 class TooLarge(Exception):
@@ -32,7 +33,7 @@ def unique_object(pairs):
 
 
 @sensitive_variables()
-def uploaded_source(content_type, body):
+def uploaded_source(content_type, body, with_language=False, declared_language=None):
     _, parameters = parse_header_parameters(content_type)
     boundary = parameters.get("boundary", "").encode("ascii")
     delimiter = b"--" + boundary
@@ -70,13 +71,15 @@ def uploaded_source(content_type, body):
     if fields or set(files) != {"file"} or len(files.getlist("file")) != 1:
         raise InvalidSource
     with files["file"] as upload:
-        if PurePath(upload.name).suffix != ".py":
+        language = EXTENSIONS.get(PurePath(upload.name).suffix)
+        if language is None or (declared_language is not None and declared_language != language):
             raise UnsupportedSource
-        return upload.read(MAX_BYTES + 1)
+        source = upload.read(MAX_BYTES + 1)
+        return (source, language) if with_language else source
 
 
 @sensitive_variables()
-def read_source(request):
+def read_source(request, with_language=False):
     try:
         if int(request.META.get("CONTENT_LENGTH") or 0) > MAX_BODY:
             raise TooLarge
@@ -89,11 +92,13 @@ def read_source(request):
             if (not isinstance(data, dict) or set(data) - {"code", "language"}
                     or not isinstance(data.get("code"), str)):
                 raise InvalidSource
-            if data.get("language", "python") != "python":
+            language = data.get("language", "python")
+            if not isinstance(language, str) or language not in RULESETS:
                 raise UnsupportedSource
             source = data["code"].encode("utf-8")
         elif media_type == "multipart/form-data":
-            source = uploaded_source(request.content_type, body)
+            source, language = uploaded_source(request.content_type, body, with_language=True,
+                                               declared_language=request.headers.get("X-Scan-Language"))
         else:
             raise UnsupportedSource
         if len(source) > MAX_BYTES:
@@ -101,7 +106,7 @@ def read_source(request):
         text = source.decode("utf-8-sig")
         if not text.strip() or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", text):
             raise InvalidSource
-        return source
+        return (source, language) if with_language else source
     except (ValueError, LookupError, RecursionError, OverflowError, MultiPartParserError,
             SuspiciousOperation, UnreadablePostError):
         raise InvalidSource from None

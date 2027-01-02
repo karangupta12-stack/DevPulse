@@ -20,10 +20,10 @@ from workspaces.models import Project, WorkspaceMembership
 from workspaces.serializers import TaskSerializer
 from workspaces.views import create_project_task, ensure_task_write_permission, get_workspace_membership
 
-from .catalog import RULES
-from .comparison import RULESET, fingerprint, store_findings
+from .comparison import fingerprint, store_findings
+from .languages import RULESETS, rules_for
 from .exports import attachment
-from .analyzer import AnalysisLimit, AnalyzerUnavailable, InvalidSource, analyze, worker_reaped
+from .analyzer import AnalysisLimit, AnalyzerUnavailable, InvalidSource, analyze, analyze_javascript, worker_reaped
 from .admission import acquire, release
 from .inputs import TooLarge, UnsupportedSource, read_source, unique_object
 from .limits import MAX_SCANS
@@ -126,7 +126,7 @@ class ScanListCreateView(ScanView):
         if Scan.objects.filter(project=project).count() >= MAX_SCANS:
             return Response({"detail": "Project scan limit reached."}, status=409)
         try:
-            source = read_source(request)
+            source, language = read_source(request, with_language=True)
             size = len(source)
             permit = acquire(request.user.pk)
             if permit is None:
@@ -136,7 +136,8 @@ class ScanListCreateView(ScanView):
             reaped.set()  # No worker has started yet.
             context = worker_reaped.set(reaped)
             try:
-                findings, truncated = analyze(source)
+                findings, truncated = (analyze(source) if language == "python"
+                                       else analyze_javascript(source, language))
             finally:
                 worker_reaped.reset(context)
                 if reaped.is_set():
@@ -154,9 +155,9 @@ class ScanListCreateView(ScanView):
         except TooLarge:
             return Response({"detail": "Source exceeds the 200 KB limit."}, status=413)
         except UnsupportedSource:
-            return Response({"detail": "Submit Python JSON or one .py file."}, status=415)
+            return Response({"detail": "Submit supported source JSON or one supported file."}, status=415)
         except InvalidSource:
-            return Response({"detail": "Invalid Python input."}, status=400)
+            return Response({"detail": "Invalid source input."}, status=400)
         except AnalysisLimit:
             return Response({"detail": "Analysis resource limit reached."}, status=422)
         except AnalyzerUnavailable:
@@ -168,8 +169,8 @@ class ScanListCreateView(ScanView):
                 return Response({"detail": "Project scan limit reached."}, status=409)
             previous = get_object_or_404(Scan, project=project, pk=scan_id) if scan_id else None
             scan = Scan.objects.create(
-                previous_scan_id=scan_id, ruleset=RULESET,
-                project=project, created_by=request.user.pk, language="python",
+                previous_scan_id=scan_id, ruleset=RULESETS[language],
+                project=project, created_by=request.user.pk, language=language,
                 source_bytes=size, finding_count=len(findings), truncated=truncated,
             )
             store_findings(scan, findings, previous)
@@ -244,7 +245,7 @@ class RemediationView(ScanView):
         group = get_object_or_404(Remediation, pk=finding.remediation_id, project=project)
         if TaskLink.objects.filter(remediation=group).exists():
             return Response({"detail": "Finding already has a task."}, status=409)
-        rule = RULES.get(finding.rule_id)
+        rule = rules_for(finding.scan.language).get(finding.rule_id)
         if rule is None:
             raise ValidationError("Unknown security rule.")
         raw = request.read(1025)
@@ -294,7 +295,7 @@ class ConfirmRemediationView(ScanView):
         if (not isinstance(comparison, dict) or comparison.get("status") not in {"complete", "partial"}
                 or candidate not in comparison.get("candidates", [])
                 or scan.ruleset != previous_scan.ruleset
-                or scan.ruleset != RULESET or scan.language != previous_scan.language
+                or scan.ruleset != RULESETS.get(scan.language) or scan.language != previous_scan.language
                 or not fingerprint(current) or fingerprint(current) != fingerprint(previous)):
             return Response({"detail": "Findings are not eligible for confirmation."}, status=409)
         link = (TaskLink.objects.filter(remediation_id=previous.remediation_id,

@@ -18,7 +18,7 @@ from audit.services import record_audit
 from llm import budget, service
 from llm import configuration
 from workspaces.deployment_views import project_role
-from .catalog import RULES
+from .languages import LABELS, rules_for
 from .comparison import trusted_snippet
 from .inputs import InvalidSource, unique_object
 from .models import Finding
@@ -26,7 +26,7 @@ from .views import SCAN_ROLES, ScanView, locked_project
 
 
 CONTEXT = {
-    "framework": ("django", "drf", "flask", "fastapi", "stdlib"),
+    "framework": ("django", "drf", "flask", "fastapi", "stdlib", "node", "express", "react"),
     "surface": ("web", "cli", "background"),
 }
 INSTRUCTIONS = (
@@ -70,13 +70,19 @@ def options(request, preview):
 
 def completion(project, scan_id, finding_id, context):
     row = get_object_or_404(Finding, pk=finding_id, scan_id=scan_id,
-                            scan__project=project, scan__language="python")
-    rule = RULES.get(row.rule_id)
+                            scan__project=project)
+    language = row.scan.language
+    rule = rules_for(language).get(row.rule_id)
     if not rule:
         raise ValidationError("Unsupported finding.")
+    framework = context.get("framework")
+    if framework and framework not in (("django", "drf", "flask", "fastapi", "stdlib")
+                                      if language == "python" else ("node", "express", "react")):
+        raise ValidationError("Framework does not match the scan language.")
     data = {**asdict(rule), "rule": row.rule_id, "snippet": trusted_snippet(row) or rule.snippet,
             "context": context}
-    return service.Completion(INSTRUCTIONS, data)
+    instructions = INSTRUCTIONS if language == "python" else INSTRUCTIONS.replace("Python", LABELS[language])
+    return service.Completion(instructions, data)
 
 
 def signer(provider, generation, scope, prompt):

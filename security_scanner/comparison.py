@@ -2,14 +2,18 @@
 from collections import defaultdict
 from hashlib import sha256
 
-from .catalog import OPERATIONS, RULES, redacted_snippet
+from .catalog import OPERATIONS, redacted_snippet
 from .limits import MAX_FINDINGS
 from .models import Finding, Remediation
+from .languages import RULESETS, rules_for
 
 RULESET = "python-v1"
 
 
 def trusted_snippet(row):
+    if row.rule_id in rules_for(getattr(row.scan, "language", None)) and row.rule_id.startswith("JS-"):
+        rule = rules_for(row.scan.language)[row.rule_id]
+        return rule.snippet if row.snippet == rule.snippet else None
     for variant in range(len(OPERATIONS.get(row.rule_id, ())) + 1):
         snippet = redacted_snippet(row.rule_id, variant)
         if row.snippet == snippet:
@@ -18,18 +22,19 @@ def trusted_snippet(row):
 
 
 def fingerprint(row):
-    if row.rule_id not in RULES:
+    language = row.scan.language
+    if row.rule_id not in rules_for(language):
         return None
     snippet = trusted_snippet(row)
     if snippet:
-        return sha256(f"{RULESET}|{row.rule_id}|{snippet}".encode("ascii")).hexdigest()
+        return sha256(f"{RULESETS[language]}|{row.rule_id}|{snippet}".encode("ascii")).hexdigest()
     return None
 
 
 def compare(previous, scan, rows):
     old = list(previous.findings.all()[:MAX_FINDINGS + 1])
     if (previous.language != scan.language or previous.ruleset != scan.ruleset
-            or scan.ruleset != RULESET):
+            or scan.ruleset != RULESETS.get(scan.language)):
         return {"status": "incompatible"}
     if (previous.truncated or scan.truncated or len(old) != previous.finding_count
             or len(old) > MAX_FINDINGS or any(not fingerprint(r) for r in old + rows)):
